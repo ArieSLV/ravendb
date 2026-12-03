@@ -258,12 +258,12 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<object> OrderBy(Func<object, object> func)
         {
-            return new DynamicArray(Enumerable.OrderBy((IEnumerable<object>)this, func));
+            return new DynamicArray(Enumerable.OrderBy((IEnumerable<object>)this, func, Linq.DynamicEnumerable.GetOrderingComparer<object>(null)));
         }
 
         public IEnumerable<object> OrderByDescending(Func<object, object> func)
         {
-            return new DynamicArray(Enumerable.OrderByDescending((IEnumerable<object>)this, func));
+            return new DynamicArray(Enumerable.OrderByDescending((IEnumerable<object>)this, func, Linq.DynamicEnumerable.GetOrderingComparer<object>(null)));
         }
 
         public IEnumerable<object> Take(int count)

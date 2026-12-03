@@ -14,12 +14,15 @@ internal static class ReleasedClientGeneratorCache
 {
     private const string GeneratorAssemblyName = "ReleasedRavenClientDefinitionGenerator";
     private const string GeneratedProgramFileName = "Program.cs";
+    private const string GeneratorSourceResourcePrefix = "InterversionTests.ReleasedClientGeneratorSource.";
     private const string TargetFramework = "net8.0";
     private const string RuntimeFrameworkVersion = "8.0.29";
     private const string Configuration = "Release";
 
     private static readonly TimeSpan SdkVersionTimeout = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan GeneratorBuildTimeout = TimeSpan.FromMinutes(15);
+
+    internal static string DotnetHost => Environment.GetEnvironmentVariable("DOTNET_HOST_PATH") is { Length: > 0 } path ? path : "dotnet";
 
     private static readonly string[] GeneratorSourceRelativePaths =
     [
@@ -46,24 +49,19 @@ internal static class ReleasedClientGeneratorCache
     {
         var repositoryRoot = FindRepositoryRoot();
         var expectedSdkVersion = GetCompilerFingerprintPart(compilerFingerprint, "sdk");
-        var sdkVersion = await RunProcess("dotnet", repositoryRoot, SdkVersionTimeout, "--version");
+        var sdkVersion = await RunProcess(DotnetHost, repositoryRoot, SdkVersionTimeout, "--version");
         if (sdkVersion.ExitCode != 0)
             throw new InvalidOperationException(BuildProcessFailure("Unable to resolve the dotnet SDK.", repositoryRoot, sdkVersion));
 
         var actualSdkVersion = sdkVersion.StandardOutput.Trim();
         if (string.Equals(expectedSdkVersion, actualSdkVersion, StringComparison.Ordinal) == false)
-            throw new InvalidOperationException($"InterversionTests was compiled with .NET SDK '{expectedSdkVersion}', but runtime 'dotnet' resolves to '{actualSdkVersion}'. " +
+            throw new InvalidOperationException($"InterversionTests was compiled with .NET SDK '{expectedSdkVersion}', but runtime '{DotnetHost}' resolves to '{actualSdkVersion}'. " +
                                                 "The released client generator must use the same SDK as the test assembly.");
 
-        var sourceDirectory = Path.Combine(repositoryRoot, "test", "InterversionTests", "IndexDefinitionCompatibility");
-        var sourcePaths = GeneratorSourceRelativePaths
-            .Select(fileName => Path.Combine(sourceDirectory, fileName))
+        // Both clients compile the same source bytes captured when this test assembly was built.
+        var sources = GeneratorSourceRelativePaths
+            .Select(fileName => (RelativePath: fileName, Bytes: ReadGeneratorSource(fileName)))
             .ToArray();
-        foreach (string sourcePath in sourcePaths)
-        {
-            if (File.Exists(sourcePath) == false)
-                throw new FileNotFoundException("A released client generator source file was not found.", sourcePath);
-        }
 
         var nugetConfigPath = Path.Combine(repositoryRoot, "NuGet.Config");
         if (File.Exists(nugetConfigPath) == false)
@@ -72,12 +70,12 @@ internal static class ReleasedClientGeneratorCache
         var generatedProgram = CreateProgramFile();
         var canonicalProject = CreateProjectFile(
             clientVersion,
-            "<repository>/test/InterversionTests/IndexDefinitionCompatibility",
+            "<cache>/source",
             "<repository>/NuGet.Config");
-        var cacheKey = CalculateCacheKey(clientVersion, compilerFingerprint, canonicalProject, generatedProgram, sourcePaths);
-        var cacheRoot =
+        var cacheKey = CalculateCacheKey(clientVersion, compilerFingerprint, canonicalProject, generatedProgram, sources);
+        var cacheRoot = Path.GetFullPath(
             Environment.GetEnvironmentVariable("RAVEN_INTERVERSIONTEST_CLIENT_DIR") ??
-            Path.Combine(Path.GetTempPath(), "RavenClientsForTesting");
+            Path.Combine(Path.GetTempPath(), "RavenClientsForTesting"));
         var cacheDirectory = Path.Combine(cacheRoot, clientVersion, cacheKey.Substring(0, 24));
         var projectPath = Path.Combine(cacheDirectory, GeneratorAssemblyName + ".csproj");
         var programPath = Path.Combine(cacheDirectory, GeneratedProgramFileName);
@@ -94,15 +92,22 @@ internal static class ReleasedClientGeneratorCache
             if (IsComplete(completionPath, assemblyPath, cacheKey))
                 return new CachedGenerator(assemblyPath, cacheDirectory, wasBuilt: false);
 
-            var project = CreateProjectFile(clientVersion, sourceDirectory, nugetConfigPath);
+            var generatorSourceDirectory = Path.Combine(cacheDirectory, "source");
+            foreach (var source in sources)
+            {
+                var sourcePath = Path.Combine(generatorSourceDirectory, source.RelativePath);
+                Directory.CreateDirectory(Path.GetDirectoryName(sourcePath));
+                await File.WriteAllBytesAsync(sourcePath, source.Bytes);
+            }
+            var project = CreateProjectFile(clientVersion, generatorSourceDirectory, nugetConfigPath);
             await File.WriteAllTextAsync(projectPath, project, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
             await File.WriteAllTextAsync(programPath, generatedProgram, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
 
             ProcessResult build;
             try
             {
-                build = await RunProcess("dotnet", repositoryRoot, GeneratorBuildTimeout,
-                    "build", projectPath, "--configuration", Configuration, "--nologo", "--verbosity:minimal");
+                build = await RunProcess(DotnetHost, repositoryRoot, GeneratorBuildTimeout,
+                    "build", projectPath, "--configuration", Configuration, "--nologo", "--verbosity:minimal", "-nodeReuse:false", "-p:UseSharedCompilation=false");
             }
             catch (TimeoutException e)
             {
@@ -139,6 +144,16 @@ internal static class ReleasedClientGeneratorCache
         return new CachedGenerator(assemblyPath, cacheDirectory, wasBuilt: true);
     }
 
+    private static byte[] ReadGeneratorSource(string relativePath)
+    {
+        var resourceName = GeneratorSourceResourcePrefix + Path.GetFileName(relativePath);
+        using var source = typeof(ReleasedClientGeneratorCache).Assembly.GetManifestResourceStream(resourceName)
+            ?? throw new InvalidOperationException($"The released client generator source resource '{resourceName}' is missing.");
+        using var content = new MemoryStream();
+        source.CopyTo(content);
+        return content.ToArray();
+    }
+
     private static bool IsComplete(string completionPath, string assemblyPath, string cacheKey)
     {
         if (File.Exists(completionPath) == false || File.Exists(assemblyPath) == false)
@@ -156,20 +171,24 @@ internal static class ReleasedClientGeneratorCache
 
     private static async Task<FileStream> AcquireBuildLock(string lockPath)
     {
+        // The holder may use the entire build deadline before writing its logs and completion marker.
+        TimeSpan lockTimeout = GeneratorBuildTimeout + TimeSpan.FromMinutes(2);
         var timeout = Stopwatch.StartNew();
-        while (timeout.Elapsed < TimeSpan.FromMinutes(10))
+        IOException lastError = null;
+        while (timeout.Elapsed < lockTimeout)
         {
             try
             {
                 return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
             }
-            catch (IOException)
+            catch (IOException e)
             {
+                lastError = e;
                 await Task.Delay(250);
             }
         }
 
-        throw new TimeoutException($"Timed out waiting for the released client generator cache lock '{lockPath}'.");
+        throw new TimeoutException($"Timed out waiting for the released client generator cache lock '{lockPath}'.", lastError);
     }
 
     private static string CalculateCacheKey(
@@ -177,7 +196,7 @@ internal static class ReleasedClientGeneratorCache
         string compilerFingerprint,
         string canonicalProject,
         string generatedProgram,
-        IReadOnlyList<string> sourcePaths)
+        IReadOnlyList<(string RelativePath, byte[] Bytes)> sources)
     {
         using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendText(hash, clientVersion);
@@ -186,10 +205,10 @@ internal static class ReleasedClientGeneratorCache
         AppendText(hash, GeneratedProgramFileName);
         AppendText(hash, generatedProgram);
 
-        foreach (string sourcePath in sourcePaths.OrderBy(x => x, StringComparer.Ordinal))
+        foreach (var source in sources.OrderBy(x => x.RelativePath, StringComparer.Ordinal))
         {
-            AppendText(hash, Path.GetFileName(sourcePath));
-            hash.AppendData(File.ReadAllBytes(sourcePath));
+            AppendText(hash, source.RelativePath.Replace(Path.DirectorySeparatorChar, '/'));
+            hash.AppendData(source.Bytes);
         }
 
         return Convert.ToHexString(hash.GetHashAndReset());

@@ -489,6 +489,13 @@ namespace Raven.Server.Utils
             }
         }
 
+        internal static object ToDynamicText(object value) => value switch
+        {
+            string or LazyStringValue => value,
+            LazyCompressedStringValue compressed => compressed.ToLazyStringValue(),
+            _ => ToDynamicType(value)
+        };
+
         public static dynamic ToDynamicType(object value)
         {
             if (value == null)

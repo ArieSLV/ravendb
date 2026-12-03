@@ -47,4 +47,23 @@
       <_Parameter2>sdk=$(NETCoreSdkVersion);msbuild=$(MSBuildVersion);lang=$(LangVersion);tfm=$(TargetFramework)</_Parameter2>
     </AssemblyAttribute>
   </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\DefinitionCase.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DefinitionCase.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionGeneratorProgram.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DefinitionGeneratorProgram.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\IndexDefinitionCompatibilityContract.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.IndexDefinitionCompatibilityContract.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\StructuralDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.StructuralDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\GeneratedDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.GeneratedDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\MemoryExtensionsDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.MemoryExtensionsDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\BooleanArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.BooleanArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\CharArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.CharArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\DateTimeArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DateTimeArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\DecimalArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DecimalArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\DoubleArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DoubleArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\FloatArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.FloatArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\Int32ArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.Int32ArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\Int64ArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.Int64ArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\StringArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.StringArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\UInt64ArrayDefinitionCases.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.UInt64ArrayDefinitionCases.cs" />
+    <EmbeddedResource Include="IndexDefinitionCompatibility\DefinitionCases\DefinitionCaseDocuments.cs" LogicalName="InterversionTests.ReleasedClientGeneratorSource.DefinitionCaseDocuments.cs" />
+  </ItemGroup>
 </Project>

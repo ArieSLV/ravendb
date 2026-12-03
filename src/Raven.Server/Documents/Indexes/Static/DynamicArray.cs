@@ -13,9 +13,23 @@ using Sparrow.Json;
 
 namespace Raven.Server.Documents.Indexes.Static
 {
-    public partial class DynamicArray : DynamicObject, IOrderedEnumerable<object>, DynamicEnumerable.IDynamicSequence
+    // Declaring non-generic comparer overloads on the base gives the typed overloads on DynamicArray priority.
+    // A customer extension can still bind when its argument is an option such as a culture name.
+    public abstract class DynamicOrderingFallback : DynamicObject
     {
-        private readonly IEnumerable<object> _inner;
+        private protected DynamicOrderingFallback()
+        {
+        }
+
+        public abstract IOrderedEnumerable<object> OrderBy(Func<dynamic, dynamic> comparable, IComparer comparer);
+        public abstract IOrderedEnumerable<object> OrderByDescending(Func<dynamic, dynamic> comparable, IComparer comparer);
+        public abstract IEnumerable<dynamic> ThenBy(Func<dynamic, dynamic> comparable, IComparer comparer);
+        public abstract IEnumerable<dynamic> ThenByDescending(Func<dynamic, dynamic> keySelector, IComparer comparer);
+    }
+
+    public partial class DynamicArray : DynamicOrderingFallback, IOrderedEnumerable<object>, DynamicEnumerable.IDynamicSequence
+    {
+        private protected readonly IEnumerable<object> _inner;
 
         public DynamicArray(IEnumerable inner)
             : this(inner.Cast<object>())
@@ -78,11 +92,12 @@ namespace Raven.Server.Documents.Indexes.Static
             if (!(indexes[0] is int i))
                 i = Convert.ToInt32(indexes[0]);
 
-            var resultObject = _inner.ElementAt(i);
-
-            result = TypeConverter.ToDynamicType(resultObject);
+            result = ElementAtIndex(i);
             return true;
         }
+
+        // Indexed elements follow the sequence's materialization policy.
+        private protected virtual object ElementAtIndex(int index) => TypeConverter.ToDynamicType(_inner.ElementAt(index));
 
         public override bool TryConvert(ConvertBinder binder, out object result)
         {
@@ -115,22 +130,12 @@ namespace Raven.Server.Documents.Indexes.Static
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IEnumerator<object> GetEnumerator()
-        {
-            if (_inner is BlittableJsonReaderArray array)
-                return new DynamicArrayIterator<BlittableJsonReaderArray.BlittableJsonArrayEnumerator>(array.Items);
-
-            var enumerator = _inner.GetEnumerator();
-            switch (enumerator)
-            {
-                case BlittableJsonReaderArray.BlittableJsonArrayEnumerator bjae:
-                    return new DynamicArrayIterator<BlittableJsonReaderArray.BlittableJsonArrayEnumerator>(bjae);
-            }
-            return new DynamicArrayIterator(enumerator);
-        }
+        public IEnumerator<object> GetEnumerator() => EnumerateElements();
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        IEnumerator IEnumerable.GetEnumerator()
+        IEnumerator IEnumerable.GetEnumerator() => EnumerateElements();
+
+        private protected virtual IEnumerator<object> EnumerateElements()
         {
             if (_inner is BlittableJsonReaderArray array)
                 return new DynamicArrayIterator<BlittableJsonReaderArray.BlittableJsonArrayEnumerator>(array.Items);
@@ -143,6 +148,9 @@ namespace Raven.Server.Documents.Indexes.Static
             }
             return new DynamicArrayIterator(enumerator);
         }
+
+        // Operations that retain existing elements also retain their materialization policy.
+        private protected virtual DynamicArray Derive(IEnumerable<object> elements) => new DynamicArray(elements);
 
 
         public int Count() => _inner.Count();
@@ -266,7 +274,7 @@ namespace Raven.Server.Documents.Indexes.Static
                 {
                     while (enumerator.MoveNext())
                     {
-                        if (EqualityComparer<object>.Default.Equals(enumerator.Current, itemToWorkOn))
+                        if (EqualsBlittableValue(enumerator.Current, itemToWorkOn))
                             return true;
                     }
 
@@ -278,47 +286,67 @@ namespace Raven.Server.Documents.Indexes.Static
                 }
             }
 
-            // Derived collections still receive CLR null; other sources must not pass a sentinel to element Equals.
-            if (itemToWorkOn == null && this is not ICollection<object>)
-                return ContainsNullValue();
+            if (this is not ICollection<object> && DefaultElementRule.TryCreate(item, itemToWorkOn, enumerableOrigin, out var rule))
+            {
+                foreach (object value in (IEnumerable<object>)this)
+                {
+                    if (rule.Matches(value))
+                        return true;
+                }
 
-            if (item != null && ReferenceEquals(item, itemToWorkOn) == false && this is not ICollection<object>)
-                return ContainsConvertedValue(item, itemToWorkOn, enumerableOrigin);
+                return false;
+            }
+
+            if (this is not ICollection<object> && itemToWorkOn is string or LazyStringValue or LazyCompressedStringValue)
+                return DynamicEnumerable.ContainsBlittableTextOrNull(this, itemToWorkOn, useCollectionFastPath: false);
 
             return Enumerable.Contains(this, itemToWorkOn);
         }
 
-        private bool ContainsConvertedValue(object original, object converted, bool enumerableOrigin)
+        // Membership and positions share the original/converted needle rule without normalizing the sequence.
+        private readonly struct DefaultElementRule
         {
-            var originalType = original.GetType();
-            var convertedType = converted.GetType();
-            foreach (object value in (IEnumerable<object>)this)
-            {
-                var valueType = value?.GetType();
-                object target;
-                if (valueType == convertedType || value is LazyNumberValue)
-                    target = converted;
-                else if (valueType == originalType || enumerableOrigin)
-                    target = original;
-                else
-                    target = converted;
+            private readonly object _original;
+            private readonly object _converted;
+            private readonly Type _originalType;
+            private readonly Type _convertedType;
+            private readonly bool _isNull;
+            private readonly bool _enumerableOrigin;
 
-                if (EqualityComparer<object>.Default.Equals(value, target))
-                    return true;
+            private DefaultElementRule(object original, object converted, bool isNull, bool enumerableOrigin)
+            {
+                _original = original;
+                _converted = converted;
+                _isNull = isNull;
+                _enumerableOrigin = enumerableOrigin;
+                _originalType = isNull ? null : original.GetType();
+                _convertedType = isNull ? null : converted.GetType();
             }
 
-            return false;
-        }
-
-        private bool ContainsNullValue()
-        {
-            foreach (object value in (IEnumerable<object>)this)
+            public static bool TryCreate(object original, object converted, bool enumerableOrigin, out DefaultElementRule rule)
             {
-                if (value is null or DynamicNullObject)
+                bool isNull = converted is null or DynamicNullObject;
+                if (isNull || original != null && ReferenceEquals(original, converted) == false)
+                {
+                    rule = new DefaultElementRule(original, converted, isNull, enumerableOrigin);
                     return true;
+                }
+
+                rule = default;
+                return false;
             }
 
-            return false;
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            public bool Matches(object value)
+            {
+                if (_isNull)
+                    return value is null or DynamicNullObject;
+
+                Type valueType = value?.GetType();
+                object target = valueType == _convertedType || value is LazyNumberValue ? _converted :
+                    valueType == _originalType || _enumerableOrigin ? _original : _converted;
+                return EqualityComparer<object>.Default.Equals(value, target);
+            }
         }
 
         private bool ContainsCharacter(char character, object original, bool enumerableOrigin)
@@ -336,9 +364,9 @@ namespace Raven.Server.Documents.Indexes.Static
                 if (item is LazyStringValue { HasStringValue: false, IsDisposed: false } text)
                 {
                     if (byteCount < 0)
-                        byteCount = Sparrow.Encodings.Utf8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref character, length: 1), utf8Character);
+                        byteCount = GetUtf8Character(character, utf8Character);
 
-                    if (text.Size == byteCount && utf8Character.Slice(0, byteCount).SequenceEqual(text.AsReadOnlySpan()))
+                    if (byteCount > 0 && text.Size == byteCount && utf8Character.Slice(0, byteCount).SequenceEqual(text.AsReadOnlySpan()))
                         return true;
                 }
                 else if (enumerableOrigin && item is not LazyStringValue && item is not LazyCompressedStringValue)
@@ -355,17 +383,33 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public bool Contains(object item, IEqualityComparer comparer)
         {
+            return Contains(item, comparer, enumerableOrigin: false);
+        }
+
+        internal bool ContainsFromEnumerable(object item, IEqualityComparer comparer)
+        {
+            return Contains(item, comparer, enumerableOrigin: true);
+        }
+
+        private bool Contains(object item, IEqualityComparer comparer, bool enumerableOrigin)
+        {
+            // An explicit null or default comparer uses enumerable membership. A char needle matches one-character stored text
+            // and compares as a char against CLR elements. Other object comparers receive the original needle and enumerated elements.
             if (comparer is null or IEqualityComparer<object>)
                 return DynamicEnumerable.Contains(this, item, (IEqualityComparer<object>)comparer);
 
             var isCompareCharacters = comparer is IEqualityComparer<char>;
-            object itemToWorkOn = isCompareCharacters && item is char
-                ? item
-                : InternalConvert(item);
+            if (isCompareCharacters == false && IsTextEqualityComparer(comparer))
+            {
+                IEnumerable<object> source = SourceBeforeConversion();
+                // Only the instance text comparison treats a character needle as its string.
+                object text = enumerableOrigin == false && item is char character ? character.ToString() : item;
+                return ContainsText(source ?? this, text, comparer, convertElements: source != null);
+            }
 
             foreach (object value in (IEnumerable<object>)this)
             {
-                if (comparer.Equals(ConvertComparerValue(value, isCompareCharacters), ConvertComparerValue(itemToWorkOn, isCompareCharacters)))
+                if (comparer.Equals(ConvertComparerValue(value, isCompareCharacters), ConvertComparerValue(item, isCompareCharacters)))
                     return true;
             }
 
@@ -504,48 +548,66 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> OrderBy(Func<dynamic, dynamic> comparable)
         {
-            return new DynamicArray(Enumerable.OrderBy(this, comparable));
+            return OrderBy(comparable, (IComparer)null);
         }
 
-        public IEnumerable<dynamic> OrderBy(Func<dynamic, dynamic> comparable, IComparer comparer)
+        public IOrderedEnumerable<object> OrderBy<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer)
         {
-            return new DynamicArray(Enumerable.OrderBy<object, object>(this, comparable, AsObjectComparer(comparer)));
+            return Derive(Enumerable.OrderBy(this, keySelector, DynamicEnumerable.GetOrderingComparer(comparer)));
+        }
+
+        public sealed override IOrderedEnumerable<object> OrderBy(Func<dynamic, dynamic> comparable, IComparer comparer)
+        {
+            IComparer<object> objectComparer = AsObjectComparer(comparer);
+            if (objectComparer is TextComparerAdapter && TextElements() is { } text)
+                return new TextOrdering(Enumerable.OrderBy(text, TextKey(comparable), objectComparer));
+
+            return Derive(Enumerable.OrderBy<object, object>(this, comparable, objectComparer));
         }
 
         public IEnumerable<dynamic> OrderBy(Func<IGrouping<dynamic, dynamic>, dynamic> comparable)
         {
-            return new DynamicArray(_inner.Cast<DynamicGrouping>().OrderBy(comparable));
+            return new DynamicArray(_inner.Cast<DynamicGrouping>().OrderBy(comparable, DynamicEnumerable.GetOrderingComparer<dynamic>(null)));
         }
 
         public IEnumerable<dynamic> OrderByDescending(Func<dynamic, dynamic> comparable)
         {
-            return new DynamicArray(Enumerable.OrderByDescending(this, comparable));
+            return OrderByDescending(comparable, (IComparer)null);
         }
 
-        public IEnumerable<dynamic> OrderByDescending(Func<dynamic, dynamic> comparable, IComparer comparer)
+        public IOrderedEnumerable<object> OrderByDescending<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer)
         {
-            return new DynamicArray(Enumerable.OrderByDescending<object, object>(this, comparable, AsObjectComparer(comparer)));
+            return Derive(Enumerable.OrderByDescending(this, keySelector, DynamicEnumerable.GetOrderingComparer(comparer)));
+        }
+
+        public sealed override IOrderedEnumerable<object> OrderByDescending(Func<dynamic, dynamic> comparable, IComparer comparer)
+        {
+            IComparer<object> objectComparer = AsObjectComparer(comparer);
+            if (objectComparer is TextComparerAdapter && TextElements() is { } text)
+                return new TextOrdering(Enumerable.OrderByDescending(text, TextKey(comparable), objectComparer));
+
+            return Derive(Enumerable.OrderByDescending<object, object>(this, comparable, objectComparer));
         }
 
         public IEnumerable<dynamic> OrderByDescending(Func<IGrouping<dynamic, dynamic>, dynamic> comparable)
         {
-            return new DynamicArray(_inner.Cast<DynamicGrouping>().OrderByDescending(comparable));
+            return new DynamicArray(_inner.Cast<DynamicGrouping>().OrderByDescending(comparable, DynamicEnumerable.GetOrderingComparer<dynamic>(null)));
         }
 
-        private IOrderedEnumerable<object> CreateOrderedEnumerable<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer, bool descending, int depth)
+        private protected virtual IOrderedEnumerable<object> CreateOrderedEnumerable<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer, bool descending, int depth)
         {
             if (_inner is not DynamicArray && _inner is IOrderedEnumerable<object> orderedEnumerable)
             {
                 return descending
-                    ? new DynamicArray(Enumerable.ThenByDescending(orderedEnumerable, keySelector, comparer))
-                    : new DynamicArray(Enumerable.ThenBy(orderedEnumerable, keySelector, comparer));
+                    ? Derive(Enumerable.ThenByDescending(orderedEnumerable, keySelector, comparer))
+                    : Derive(Enumerable.ThenBy(orderedEnumerable, keySelector, comparer));
             }
 
             if (_inner is not DynamicArray dynamicArray)
             {
                 return descending
-                    ? new DynamicArray(Enumerable.OrderByDescending(_inner, keySelector, comparer))
-                    : new DynamicArray(Enumerable.OrderBy(_inner, keySelector, comparer));
+                    ? Derive(Enumerable.OrderByDescending(_inner, keySelector, comparer))
+                    : Derive(Enumerable.OrderBy(_inner, keySelector, comparer));
             }
 
             if (depth == 0)
@@ -559,37 +621,47 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IOrderedEnumerable<object> CreateOrderedEnumerable<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer, bool descending)
         {
-            return CreateOrderedEnumerable(keySelector, comparer, descending, 32);
+            return CreateOrderedEnumerable(keySelector, DynamicEnumerable.GetOrderingComparer(comparer), descending, 32);
         }
 
         public IEnumerable<dynamic> ThenBy(Func<dynamic, dynamic> comparable)
         {
-            return new DynamicArray(Enumerable.ThenBy(this, comparable));
+            return Derive(Enumerable.ThenBy(this, comparable));
         }
 
         public IEnumerable<dynamic> ThenBy(Func<dynamic, dynamic> comparable, IComparer<dynamic> comparer)
         {
-            return new DynamicArray(Enumerable.ThenBy(this, comparable, comparer));
+            return Derive(Enumerable.ThenBy(this, comparable, comparer));
         }
 
-        public IEnumerable<dynamic> ThenBy(Func<dynamic, dynamic> comparable, object comparer)
+        public IEnumerable<dynamic> ThenBy<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer)
         {
-            return new DynamicArray(Enumerable.ThenBy<object, object>(this, comparable, AsObjectComparer((IComparer)comparer)));
+            return Derive(Enumerable.ThenBy(this, keySelector, comparer));
+        }
+
+        public sealed override IEnumerable<dynamic> ThenBy(Func<dynamic, dynamic> comparable, IComparer comparer)
+        {
+            return Derive(Enumerable.ThenBy<object, object>(this, comparable, AsObjectComparer(comparer)));
         }
 
         public IEnumerable<dynamic> ThenByDescending(Func<dynamic, dynamic> keySelector)
         {
-            return new DynamicArray(Enumerable.ThenByDescending(this, keySelector));
+            return Derive(Enumerable.ThenByDescending(this, keySelector));
         }
 
         public IEnumerable<dynamic> ThenByDescending(Func<dynamic, dynamic> keySelector, IComparer<dynamic> comparer)
         {
-            return new DynamicArray(Enumerable.ThenByDescending(this, keySelector, comparer));
+            return Derive(Enumerable.ThenByDescending(this, keySelector, comparer));
         }
 
-        public IEnumerable<dynamic> ThenByDescending(Func<dynamic, dynamic> keySelector, object comparer)
+        public IEnumerable<dynamic> ThenByDescending<TKey>(Func<object, TKey> keySelector, IComparer<TKey> comparer)
         {
-            return new DynamicArray(Enumerable.ThenByDescending<object, object>(this, keySelector, AsObjectComparer((IComparer)comparer)));
+            return Derive(Enumerable.ThenByDescending(this, keySelector, comparer));
+        }
+
+        public sealed override IEnumerable<dynamic> ThenByDescending(Func<dynamic, dynamic> keySelector, IComparer comparer)
+        {
+            return Derive(Enumerable.ThenByDescending<object, object>(this, keySelector, AsObjectComparer(comparer)));
         }
 
         public dynamic GroupBy(Func<dynamic, dynamic> keySelector)
@@ -647,12 +719,13 @@ namespace Raven.Server.Documents.Indexes.Static
 
         private static dynamic IndexOfInternal(dynamic item, List<object> items, int index, int count)
         {
-            var itemToWorkOn = InternalConvert(item);
+            object original = item;
+            object converted = InternalConvert(original);
+            if (DefaultElementRule.TryCreate(original, converted, enumerableOrigin: false, out var rule) &&
+                TryGetSearchRange(items.Count, index, count, last: false, out int start, out int end))
+                return FindDefault(items, in rule, start, end, last: false);
 
-            if (count == -1)
-                return items.IndexOf(itemToWorkOn, index);
-
-            return items.IndexOf(itemToWorkOn, index, count);
+            return count == -1 ? items.IndexOf(converted, index) : items.IndexOf(converted, index, count);
         }
 
         public dynamic LastIndexOf(dynamic item)
@@ -677,9 +750,60 @@ namespace Raven.Server.Documents.Indexes.Static
 
         private static dynamic LastIndexOfInternal(dynamic item, List<object> items, int index, int count)
         {
-            var itemToWorkOn = InternalConvert(item);
+            object original = item;
+            object converted = InternalConvert(original);
+            if (DefaultElementRule.TryCreate(original, converted, enumerableOrigin: false, out var rule) &&
+                TryGetSearchRange(items.Count, index, count, last: true, out int start, out int end))
+                return FindDefault(items, in rule, start, end, last: true);
 
-            return count == -1 ? items.LastIndexOf(itemToWorkOn, index) : items.LastIndexOf(itemToWorkOn, index, count);
+            return count == -1 ? items.LastIndexOf(converted, index) : items.LastIndexOf(converted, index, count);
+        }
+
+        // Invalid ranges and empty lists stay with List<T>, including its exact exceptions and LastIndexOf shortcut.
+        private static bool TryGetSearchRange(int size, int index, int count, bool last, out int start, out int end)
+        {
+            start = end = 0;
+            if (size == 0 || count < -1)
+                return false;
+
+            if (last)
+            {
+                if ((uint)index >= (uint)size || count > index + 1)
+                    return false;
+
+                end = index + 1;
+                start = count == -1 ? 0 : end - count;
+                return true;
+            }
+
+            if ((uint)index > (uint)size || count > size - index)
+                return false;
+
+            start = index;
+            end = count == -1 ? size : index + count;
+            return true;
+        }
+
+        private static int FindDefault(List<object> items, in DefaultElementRule rule, int start, int end, bool last)
+        {
+            if (last)
+            {
+                for (int i = end - 1; i >= start; i--)
+                {
+                    if (rule.Matches(items[i]))
+                        return i;
+                }
+            }
+            else
+            {
+                for (int i = start; i < end; i++)
+                {
+                    if (rule.Matches(items[i]))
+                        return i;
+                }
+            }
+
+            return -1;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -704,12 +828,12 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> Take(int count)
         {
-            return new DynamicArray(Enumerable.Take(this, count));
+            return Derive(Enumerable.Take(this, count));
         }
 
         public IEnumerable<dynamic> Skip(int count)
         {
-            return new DynamicArray(Enumerable.Skip(this, count));
+            return Derive(Enumerable.Skip(this, count));
         }
 
         public IEnumerable<object> Select(Func<object, object> func)
@@ -744,17 +868,17 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<object> Where(Func<object, bool> func)
         {
-            return new DynamicArray(Enumerable.Where(this, func));
+            return Derive(Enumerable.Where(this, func));
         }
 
         public IEnumerable<object> Where(Func<object, int, bool> func)
         {
-            return new DynamicArray(Enumerable.Where(this, func));
+            return Derive(Enumerable.Where(this, func));
         }
 
         public IEnumerable<object> Distinct()
         {
-            return new DynamicArray(Enumerable.Distinct(this, new DynamicArrayValueEqualityComparer(CurrentIndexingScope.Current?.IndexContext)));
+            return Derive(Enumerable.Distinct(this, new DynamicArrayValueEqualityComparer(CurrentIndexingScope.Current?.IndexContext)));
         }
 
         public dynamic DefaultIfEmpty(object defaultValue = null)
@@ -764,12 +888,12 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> Except(IEnumerable<dynamic> except)
         {
-            return new DynamicArray(Enumerable.Except(this, except));
+            return Derive(Enumerable.Except(this, except));
         }
 
         public IEnumerable<dynamic> Reverse()
         {
-            return new DynamicArray(Enumerable.Reverse(this));
+            return Derive(Enumerable.Reverse(this));
         }
 
         public bool SequenceEqual(IEnumerable<dynamic> second)
@@ -794,24 +918,42 @@ namespace Raven.Server.Documents.Indexes.Static
                 if (secondEnumerator.MoveNext() == false)
                     return false;
 
-                object firstValue = firstEnumerator.Current;
-                object secondValue = secondEnumerator.Current;
-                if (firstValue != null && secondValue != null && firstValue.Equals(secondValue))
-                    continue;
-
-                if (EqualsTextOrNull(firstValue, secondValue) == false)
+                if (EqualsBlittableValue(firstEnumerator.Current, secondEnumerator.Current) == false)
                     return false;
             }
 
             return secondEnumerator.MoveNext() == false;
         }
 
-        internal static bool EqualsBlittableTextOrNull(object first, object second)
+        // Raven's default scalar equality: stored and CLR text compare as text (a char matches one-character stored text), CLR null matches DynamicNullObject, other values use Equals.
+        internal static bool EqualsBlittableValue(object first, object second)
         {
-            if (first is char && second is string || first is string && second is char)
-                return false;
+            return (first, second) switch
+            {
+                (LazyStringValue left, string right) => EqualsText(left, right),
+                (string left, LazyStringValue right) => EqualsText(right, left),
+                (null, _) => second is null or DynamicNullObject,
+                _ => second != null && first.Equals(second) || EqualsTextOrNull(first, second)
+            };
+        }
 
-            return EqualsTextOrNull(first, second);
+        private static bool EqualsText(LazyStringValue text, string value)
+        {
+            // An encoded match can replace a lone surrogate with U+FFFD; decoded equality cannot.
+            return text.Equals(value) && (text.HasStringValue || text.Size == value.Length || IsWellFormedUtf16(value));
+        }
+
+        private static bool IsWellFormedUtf16(string value)
+        {
+            for (int i = 0; i < value.Length; i++)
+            {
+                if (char.IsSurrogate(value[i]) == false)
+                    continue;
+                if (char.IsSurrogatePair(value, i) == false)
+                    return false;
+                i++;
+            }
+            return true;
         }
 
         private static bool EqualsTextOrNull(object first, object second)
@@ -819,7 +961,6 @@ namespace Raven.Server.Documents.Indexes.Static
             return (first, second) switch
             {
                 (first: null or DynamicNullObject, second: null or DynamicNullObject) => true,
-                (string left, LazyStringValue right) => right.Equals(left),
                 // LazyCompressedStringValue.Equals(object) explicitly supports CLR strings.
                 // ReSharper disable once SuspiciousTypeConversion.Global
                 (string left, LazyCompressedStringValue right) => right.Equals(left),
@@ -854,8 +995,14 @@ namespace Raven.Server.Documents.Indexes.Static
         private static bool EqualsCharacterUtf8(LazyStringValue text, char character)
         {
             Span<byte> utf8Character = stackalloc byte[Sparrow.Encodings.Utf8.GetMaxByteCount(1)];
-            int byteCount = Sparrow.Encodings.Utf8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref character, 1), utf8Character);
-            return text.Size == byteCount && utf8Character.Slice(0, byteCount).SequenceEqual(text.AsReadOnlySpan());
+            int byteCount = GetUtf8Character(character, utf8Character);
+            return byteCount > 0 && text.Size == byteCount && utf8Character.Slice(0, byteCount).SequenceEqual(text.AsReadOnlySpan());
+        }
+
+        private static int GetUtf8Character(char character, Span<byte> destination)
+        {
+            // A lone surrogate has no UTF-8 form; the default encoder substitutes U+FFFD.
+            return char.IsSurrogate(character) ? 0 : Sparrow.Encodings.Utf8.GetBytes(MemoryMarshal.CreateReadOnlySpan(ref character, 1), destination);
         }
 
         public IEnumerable<dynamic> AsEnumerable()
@@ -923,12 +1070,12 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> OfType<T>()
         {
-            return new DynamicArray(Enumerable.OfType<T>(this));
+            return Derive(Enumerable.OfType<T>(this).Cast<object>());
         }
 
         public IEnumerable<dynamic> Cast<T>()
         {
-            return new DynamicArray(Enumerable.Cast<T>(this));
+            return Derive(Enumerable.Cast<T>(this).Cast<object>());
         }
 
         public dynamic ElementAt(int index)
@@ -968,22 +1115,22 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> TakeWhile(Func<dynamic, bool> predicate)
         {
-            return new DynamicArray(Enumerable.TakeWhile(this, predicate));
+            return Derive(Enumerable.TakeWhile(this, predicate));
         }
 
         public IEnumerable<dynamic> TakeWhile(Func<dynamic, int, bool> predicate)
         {
-            return new DynamicArray(Enumerable.TakeWhile(this, predicate));
+            return Derive(Enumerable.TakeWhile(this, predicate));
         }
 
         public IEnumerable<dynamic> SkipWhile(Func<dynamic, bool> predicate)
         {
-            return new DynamicArray(Enumerable.SkipWhile(this, predicate));
+            return Derive(Enumerable.SkipWhile(this, predicate));
         }
 
         public IEnumerable<dynamic> SkipWhile(Func<dynamic, int, bool> predicate)
         {
-            return new DynamicArray(Enumerable.SkipWhile(this, predicate));
+            return Derive(Enumerable.SkipWhile(this, predicate));
         }
 
         public IEnumerable<dynamic> Join(IEnumerable<dynamic> items, Func<dynamic, dynamic> outerKeySelector, Func<dynamic, dynamic> innerKeySelector,
@@ -1000,7 +1147,7 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> Concat(IEnumerable second)
         {
-            return new DynamicArray(Enumerable.Concat(this, second.Cast<object>()));
+            return Derive(Enumerable.Concat(this, second.Cast<object>()));
         }
 
         public IEnumerable<dynamic> Zip(IEnumerable second, Func<dynamic, dynamic, dynamic> resultSelector)
@@ -1010,12 +1157,12 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public IEnumerable<dynamic> Union(IEnumerable second)
         {
-            return new DynamicArray(Enumerable.Union(this, second.Cast<object>()));
+            return Derive(Enumerable.Union(this, second.Cast<object>()));
         }
 
         public IEnumerable<dynamic> Intersect(IEnumerable second)
         {
-            return new DynamicArray(Enumerable.Intersect(this, second.Cast<object>(), new DynamicArrayValueEqualityComparer(CurrentIndexingScope.Current?.IndexContext)));
+            return Derive(Enumerable.Intersect(this, second.Cast<object>(), new DynamicArrayValueEqualityComparer(CurrentIndexingScope.Current?.IndexContext)));
         }
 
 

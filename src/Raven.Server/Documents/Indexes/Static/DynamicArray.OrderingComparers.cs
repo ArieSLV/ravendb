@@ -1,17 +1,21 @@
+using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using JetBrains.Annotations;
+using Raven.Server.Utils;
 using Sparrow.Json;
 
 namespace Raven.Server.Documents.Indexes.Static
 {
     public partial class DynamicArray
     {
-        [CanBeNull]
         private static IComparer<object> AsObjectComparer([CanBeNull] IComparer comparer)
         {
-            if (comparer == null)
-                return null;
+            // Null and IComparer<object> comparers use the shared generic DynamicEnumerable ordering: null or Comparer<object>.Default
+            // selects Raven's default object ordering; any other object comparer receives the keys unconverted and owns the comparison.
+            if (comparer is null or IComparer<object>)
+                return Linq.DynamicEnumerable.GetOrderingComparer((IComparer<object>)comparer);
 
             if (ReferenceEquals(comparer, Comparer<char>.Default))
                 return new DefaultCharacterComparerAdapter();
@@ -19,7 +23,154 @@ namespace Raven.Server.Documents.Indexes.Static
             if (comparer is IComparer<char>)
                 return new CharacterComparerAdapter(comparer);
 
+            if (IsTextOrderingComparer(comparer))
+                return new TextComparerAdapter(comparer);
+
             return new NonGenericComparerAdapter(comparer);
+        }
+
+        private static bool IsTextOrderingComparer(IComparer comparer)
+        {
+            return comparer is StringComparer or Comparer<string> ||
+                   comparer is IComparer<string> && HasComparerContract(comparer, typeof(IComparer<string>));
+        }
+
+        internal static bool IsTextEqualityComparer(IEqualityComparer comparer)
+        {
+            if (comparer is IEqualityComparer<object>)
+                return false;
+
+            return comparer is StringComparer or EqualityComparer<string> ||
+                   comparer is IEqualityComparer<string> && HasComparerContract(comparer, typeof(IEqualityComparer<string>));
+        }
+
+        // IsAssignableFrom also accepts contravariant object/IComparable comparers; those keep value semantics.
+        private static bool HasComparerContract(object comparer, Type contract) =>
+            Array.IndexOf(comparer.GetType().GetInterfaces(), contract) >= 0;
+
+        // Only owned enumeration can expose values before DynamicArray parses their text.
+        private protected virtual IEnumerable<object> ConvertedSource => GetType() == typeof(DynamicArray) ? _inner : null;
+
+        private IEnumerable<object> SourceBeforeConversion()
+        {
+            IEnumerable<object> source = ConvertedSource;
+            if (source is DynamicArray inner)
+                return inner.SourceBeforeConversion() ?? inner;
+
+            return source;
+        }
+
+        private IEnumerable<object> TextElements()
+        {
+            IEnumerable<object> source = SourceBeforeConversion();
+            return source == null ? null : KeepText(source);
+        }
+
+        private static IEnumerable<object> KeepText(IEnumerable<object> source)
+        {
+            foreach (object value in source)
+                yield return TypeConverter.ToDynamicText(value);
+        }
+
+        private static Func<object, object> TextKey(Func<object, object> keySelector)
+        {
+            ArgumentNullException.ThrowIfNull(keySelector);
+            return text =>
+            {
+                object element = TypeConverter.ToDynamicType(text);
+                object key = keySelector(element);
+                return ReferenceEquals(key, element) ? text : key;
+            };
+        }
+
+        internal static bool ContainsText(IEnumerable<object> source, object item, IEqualityComparer comparer, bool convertElements = false)
+        {
+            object text = ConvertTextComparerValue(item);
+            object unavailable = null;
+            foreach (object value in source)
+            {
+                // Text is only borrowed for this comparison; do not retain a decompressed buffer.
+                object element = convertElements && value is not (string or LazyStringValue or LazyCompressedStringValue)
+                    ? TypeConverter.ToDynamicType(value) : value;
+                if (TryConvertTextComparerValue(element, out object converted) == false)
+                {
+                    unavailable ??= element;
+                    continue;
+                }
+
+                if (comparer.Equals(converted, text))
+                    return true;
+            }
+
+            // A later match decides Contains even if an earlier element's text was lost.
+            if (unavailable != null)
+                ConvertTextComparerValue(unavailable);
+
+            return false;
+        }
+
+        private static object ConvertTextComparerValue(object value)
+        {
+            if (TryConvertTextComparerValue(value, out object converted))
+                return converted;
+
+            throw new InvalidCastException($"Cannot pass a {value.GetType().Name} to a string comparer because its original text is not available.");
+        }
+
+        private static bool TryConvertTextComparerValue(object value, out object converted)
+        {
+            converted = value;
+            switch (value)
+            {
+                case null or string:
+                    return true;
+                case LazyStringValue or LazyCompressedStringValue:
+                    converted = value.ToString();
+                    return true;
+                case DynamicNullObject:
+                    converted = null;
+                    return true;
+                case DateTime or DateTimeOffset or TimeSpan or DateOnly or TimeOnly:
+                    return false;
+                default:
+                    return true;
+            }
+        }
+
+        private sealed class TextComparerAdapter : IComparer<object>
+        {
+            private readonly IComparer _comparer;
+
+            public TextComparerAdapter(IComparer comparer)
+            {
+                _comparer = comparer;
+            }
+
+            public int Compare(object x, object y) =>
+                _comparer.Compare(ConvertTextComparerValue(x), ConvertTextComparerValue(y));
+        }
+
+        // Keep lexical elements for subsequent comparers; normal enumeration still returns dynamic values.
+        private sealed class TextOrdering : DynamicArray
+        {
+            private readonly IOrderedEnumerable<object> _ordered;
+
+            public TextOrdering(IOrderedEnumerable<object> ordered) : base(ordered)
+            {
+                _ordered = ordered;
+            }
+
+            private protected override IEnumerable<object> ConvertedSource => _ordered;
+
+            private protected override IOrderedEnumerable<object> CreateOrderedEnumerable<TKey>(Func<object, TKey> keySelector,
+                IComparer<TKey> comparer, bool descending, int depth)
+            {
+                ArgumentNullException.ThrowIfNull(keySelector);
+                Func<object, TKey> key = typeof(TKey) == typeof(object) && comparer is TextComparerAdapter
+                    ? (Func<object, TKey>)(object)TextKey((Func<object, object>)(object)keySelector)
+                    : text => keySelector(TypeConverter.ToDynamicType(text));
+                return new TextOrdering(_ordered.CreateOrderedEnumerable(key, comparer, descending));
+            }
         }
 
         private sealed class DefaultCharacterComparerAdapter : IComparer<object>

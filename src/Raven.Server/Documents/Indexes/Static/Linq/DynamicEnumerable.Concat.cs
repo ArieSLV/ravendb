@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using JetBrains.Annotations;
+using Sparrow.Json;
 
 namespace Raven.Server.Documents.Indexes.Static.Linq
 {
@@ -10,26 +11,30 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
     {
         public static IEnumerable<dynamic> Concat(object source, object other)
         {
-            return new DynamicArray(AsEnumerable(source).Cast<object>().Concat(AsEnumerable(other).Cast<object>()));
+            return new DynamicArray(Enumerable.Concat(ConcatOperand(source), ConcatOperand(other)));
         }
+
+        // The released cast passes null through so Enumerable reports its own operand name; value sequences still widen.
+        private static IEnumerable<object> ConcatOperand(object value) =>
+            value as IEnumerable<object> ?? (value is IEnumerable sequence ? sequence.Cast<object>() : (IEnumerable<object>)value);
 
         public static IEnumerable<TSource> ConcatFromEnumerable<TSource>(IEnumerable<TSource> first, IEnumerable<TSource> second)
         {
             return Enumerable.Concat(first, second);
         }
 
-        public static IEnumerable<dynamic> ConcatFromEnumerable(IDynamicSequence first, IEnumerable<object> second)
+        public static IEnumerable<object> ConcatFromEnumerable(IDynamicSequence first, IEnumerable<object> second)
         {
             return ConcatDynamicArray(first, second);
         }
 
-        public static IEnumerable<dynamic> ConcatFromEnumerable(IEnumerable<object> first, IDynamicSequence second)
+        public static IEnumerable<object> ConcatFromEnumerable(IEnumerable<object> first, IDynamicSequence second)
         {
             return ConcatDynamicArray(first, second);
         }
 
         // Without this overload, the two mixed overloads would be ambiguous for two marked operands.
-        public static IEnumerable<dynamic> ConcatFromEnumerable(IDynamicSequence first, IDynamicSequence second)
+        public static IEnumerable<object> ConcatFromEnumerable(IDynamicSequence first, IDynamicSequence second)
         {
             return ConcatDynamicArray(first, second);
         }
@@ -37,7 +42,11 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
         [UsedImplicitly(Reason = "The return value is consumed by generated index code.")]
         public static IEnumerable<dynamic> ConcatFromEnumerable(object first, object second)
         {
-            return Concat(first, second);
+            // Text and scalar operands keep the released binding error instead of being split into characters.
+            if (first is not IEnumerable || second is not IEnumerable || first is string or LazyStringValue || second is string or LazyStringValue)
+                return Enumerable.Concat((dynamic)first, (dynamic)second);
+
+            return ConcatDynamicArray(ConcatOperand(first), ConcatOperand(second));
         }
 
         // Unwrapping lets Enumerable use the counts and CopyTo of collection operands instead of enumerating them through the wrapper.
@@ -78,7 +87,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             return Enumerable.ToList(source);
         }
 
-        private static IEnumerable<dynamic> ConcatDynamicArray(IEnumerable<object> first, IEnumerable<object> second)
+        private static IEnumerable<object> ConcatDynamicArray(IEnumerable<object> first, IEnumerable<object> second)
         {
             return new ConcatenatedArray(Enumerable.Concat(ConcatenatedArray.Unwrap(first), ConcatenatedArray.Unwrap(second)));
         }
@@ -89,22 +98,21 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
         }
 
         // Preserve CLR elements: DynamicArray's normal enumeration can turn date strings into DateTime.
-        private sealed class ConcatenatedArray : DynamicArray, IEnumerable<object>
+        private sealed class ConcatenatedArray : DynamicArray
         {
-            private readonly IEnumerable<object> _values;
-
             public ConcatenatedArray(IEnumerable<object> values) : base(values)
             {
-                _values = values;
             }
 
-            IEnumerator<object> IEnumerable<object>.GetEnumerator() => _values.GetEnumerator();
+            private protected override object ElementAtIndex(int index) => _inner.ElementAt(index);
 
-            IEnumerator IEnumerable.GetEnumerator() => _values.GetEnumerator();
+            private protected override IEnumerator<object> EnumerateElements() => _inner.GetEnumerator();
+
+            private protected override DynamicArray Derive(IEnumerable<object> elements) => new ConcatenatedArray(elements);
 
             public static IEnumerable<object> Unwrap(IEnumerable<object> source) =>
                 source is ConcatenatedArray concatenatedArray
-                    ? concatenatedArray._values
+                    ? concatenatedArray._inner
                     : source;
         }
     }

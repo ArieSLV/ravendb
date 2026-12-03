@@ -1,4 +1,4 @@
-﻿using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
 
@@ -8,7 +8,7 @@ namespace Raven.Server.Documents.Indexes.Static.Roslyn.Rewriters
     {
         public static readonly NullRewriter Instance = new NullRewriter();
 
-        private static readonly SyntaxNode Null = SyntaxFactory.ParseExpression($"(dynamic){nameof(DynamicNullObject)}.{nameof(DynamicNullObject.ExplicitNull)}");
+        internal static readonly SyntaxNode Null = SyntaxFactory.ParseExpression($"(dynamic){nameof(DynamicNullObject)}.{nameof(DynamicNullObject.ExplicitNull)}");
 
         private NullRewriter()
         {

@@ -31,7 +31,7 @@ internal static partial class GeneratedDefinitionCases
                                 doc.Id,
                                 MinVal = doc.ULongValues.Min(),
                                 MaxVal = doc.ULongValues.Max(),
-                                // Average on ulong requires casting usually, or let's see if dynamic handles it if we cast
+                                // Enumerable has no Average over ulong; the decimal projection uses Average(IEnumerable<decimal>).
                                 AvgVal = doc.ULongValues.Select(x => (decimal)x).Average()
                             }
                 })),
@@ -229,7 +229,7 @@ internal static partial class GeneratedDefinitionCases
                                 doc.Id,
                                 MinVal = doc.ULongValues.Min(x => x * 2), // 20, 40
                                 MaxVal = doc.ULongValues.Max(x => x - 5), // 5, 15
-                                // For Sum/Average on ulongs, it's safer to cast to decimal to avoid compilation issues or missing overloads
+                                // Enumerable has no Sum or Average over ulong; the decimal selectors use the decimal overloads.
                                 AvgVal = doc.ULongValues.Average(x => (decimal)x + 10), // 20, 30 -> 25
                                 SumVal = doc.ULongValues.Sum(x => (decimal)x * 3) // 30, 60 -> 90
                             }
