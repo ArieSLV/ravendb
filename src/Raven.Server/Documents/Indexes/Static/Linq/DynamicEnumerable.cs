@@ -127,20 +127,24 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
 
         public static IEnumerable<dynamic> Union(object source, object other)
         {
-            return new DynamicArray(((IEnumerable<object>)source).Union((IEnumerable<object>)other));
+            return new DynamicArray(SetOperand(source).Union(SetOperand(other)));
         }
 
         public static IEnumerable<dynamic> Intersect(object source, object other)
         {
-            return new DynamicArray(((IEnumerable<object>)source).Intersect((IEnumerable<object>)other));
+            return new DynamicArray(SetOperand(source).Intersect(SetOperand(other)));
         }
 
-        private static IEnumerable AsEnumerable(object source)
+        private static IEnumerable<object> SetOperand(object value)
         {
-            if (source is IEnumerable enumerable)
-                return enumerable;
+            if (value is IEnumerable<object> sequence)
+                return sequence;
 
-            throw new ArgumentException("The value must be enumerable.", nameof(source));
+            // A typed client literal such as long[] needs boxing as its elements are read.
+            if (value is Array array && array.GetType() is { IsSZArray: true } arrayType && arrayType.GetElementType().IsValueType)
+                return array.Cast<object>();
+
+            return (IEnumerable<object>)value;
         }
     }
 }

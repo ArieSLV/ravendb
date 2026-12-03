@@ -232,22 +232,22 @@ namespace Raven.Server.Documents.Indexes.Static
 
         public DynamicDictionary OrderBy(Func<object, object> keySelector)
         {
-            return new DynamicDictionary(_dictionary.OrderBy(pair => keySelector(pair)).ToDictionary(x => x.Key, y => y.Value));
+            return new DynamicDictionary(_dictionary.OrderBy(pair => keySelector(pair), Linq.DynamicEnumerable.GetOrderingComparer<object>(null)).ToDictionary(x => x.Key, y => y.Value));
         }
 
         public DynamicDictionary OrderBy(Func<object, object> keySelector, IComparer<object> comparer)
         {
-            return new DynamicDictionary(_dictionary.OrderBy(pair => keySelector(pair), comparer).ToDictionary(x => x.Key, y => y.Value));
+            return new DynamicDictionary(_dictionary.OrderBy(pair => keySelector(pair), Linq.DynamicEnumerable.GetOrderingComparer(comparer)).ToDictionary(x => x.Key, y => y.Value));
         }
 
         public DynamicDictionary OrderByDescending(Func<dynamic, dynamic> keySelector)
         {
-            return new DynamicDictionary(_dictionary.OrderByDescending(pair => keySelector(pair)).ToDictionary(x => x.Key, y => y.Value));
+            return new DynamicDictionary(_dictionary.OrderByDescending(pair => keySelector(pair), Linq.DynamicEnumerable.GetOrderingComparer<dynamic>(null)).ToDictionary(x => x.Key, y => y.Value));
         }
 
         public DynamicDictionary OrderByDescending(Func<dynamic, dynamic> keySelector, IComparer<dynamic> comparer)
         {
-            return new DynamicDictionary(_dictionary.OrderByDescending(pair => keySelector(pair), comparer).ToDictionary(x => x.Key, y => y.Value));
+            return new DynamicDictionary(_dictionary.OrderByDescending(pair => keySelector(pair), Linq.DynamicEnumerable.GetOrderingComparer(comparer)).ToDictionary(x => x.Key, y => y.Value));
         }
 
         public IEnumerable<IGrouping<object, object>> GroupBy(Func<object, object> keySelector)

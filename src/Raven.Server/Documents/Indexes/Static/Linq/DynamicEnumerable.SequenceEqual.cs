@@ -35,9 +35,21 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             return Enumerable.SequenceEqual((IEnumerable<object>)first, (IEnumerable<object>)second, BlittableTextEqualityComparer.Instance);
         }
 
+        public static bool SequenceEqual<TSource>(IEnumerable<TSource> first, IEnumerable<TSource> second, IEqualityComparer<TSource> comparer)
+        {
+            // Standard comparer forms share the omitted-comparer contract; custom comparers receive the elements as enumerated.
+            if (typeof(TSource) != typeof(object) || UsesDefaultObjectEquality(comparer) == false)
+                return Enumerable.SequenceEqual(first, second, comparer);
+
+            if (first is object[] firstArray && second is object[] secondArray)
+                return ArraysSequenceEqual(firstArray, secondArray);
+
+            return SequenceEqual(first, second);
+        }
+
         public static bool SequenceEqual(object first, object second)
         {
-            if (first is not IEnumerable firstEnumerable || second is not IEnumerable secondEnumerable || first is string or LazyStringValue)
+            if (first is not IEnumerable firstEnumerable || second is not IEnumerable secondEnumerable || first is string or LazyStringValue || second is string or LazyStringValue)
                 return Enumerable.SequenceEqual((dynamic)first, (dynamic)second);
 
             if (first is DynamicArray array)
@@ -70,10 +82,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             // ReSharper disable once MemberHidesStaticFromOuterClass
             public new bool Equals(object x, object y)
             {
-                if (x == null)
-                    return y is null or DynamicNullObject;
-
-                return y != null && x.Equals(y) || DynamicArray.EqualsBlittableTextOrNull(x, y);
+                return DynamicArray.EqualsBlittableValue(x, y);
             }
 
             public int GetHashCode(object obj)

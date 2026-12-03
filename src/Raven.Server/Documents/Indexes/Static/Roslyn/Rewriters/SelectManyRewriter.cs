@@ -9,7 +9,9 @@ namespace Raven.Server.Documents.Indexes.Static.Roslyn.Rewriters
     {
         public static SelectManyRewriter MethodSyntax => new MethodSyntaxRewriter();
 
-        public static SelectManyRewriter QuerySyntax => new QuerySyntaxRewriter();
+        public static SelectManyRewriter QuerySyntax => new QuerySyntaxRewriter("IEnumerable<dynamic>");
+
+        internal static SelectManyRewriter ForQuery(string helper) => new QuerySyntaxRewriter(GeneratedSourceSelector.QuerySourceType(helper));
 
         public static SelectManyRewriter SelectMethodOnProperties = new SelectOnPropertiesRewriter();
 
@@ -71,7 +73,7 @@ namespace Raven.Server.Documents.Indexes.Static.Roslyn.Rewriters
             }
         }
 
-        private sealed class QuerySyntaxRewriter : SelectManyRewriter
+        private sealed class QuerySyntaxRewriter(string sourceType) : SelectManyRewriter
         {
             public override SyntaxNode VisitFromClause(FromClauseSyntax node)
             {
@@ -83,7 +85,7 @@ namespace Raven.Server.Documents.Indexes.Static.Roslyn.Rewriters
                 // 2nd from clause
 
                 var toCast = node.Expression; // order.Lines
-                var castExpression = (CastExpressionSyntax)SyntaxFactory.ParseExpression($"(IEnumerable<dynamic>)({toCast})");
+                var castExpression = (CastExpressionSyntax)SyntaxFactory.ParseExpression($"({sourceType})({toCast})");
 
                 return base.VisitFromClause(node.ReplaceNode(toCast, castExpression));
             }

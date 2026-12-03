@@ -152,8 +152,14 @@ namespace InterversionTests
             }
 
             await Indexes.WaitForIndexingAsync(store, allowErrors: true);
-            IndexStats stats = await store.Maintenance.SendAsync(new GetIndexStatisticsOperation(indexName));
-            IndexingError[] errors = (await store.Maintenance.SendAsync(new GetIndexErrorsOperation(new[] { indexName }))).Single().Errors;
+            IndexStats stats = null;
+            IndexingError[] errors = null;
+            await WaitForValueAsync(async () =>
+            {
+                stats = await store.Maintenance.SendAsync(new GetIndexStatisticsOperation(indexName));
+                errors = (await store.Maintenance.SendAsync(new GetIndexErrorsOperation(new[] { indexName }))).Single().Errors;
+                return stats.MapErrors == 1 && errors.Length == 1;
+            }, true, timeout: 15_000, interval: 100);
 
             string observed = $"[{server}] map={map} document=people/1 {{ Age = 5L, Tags = [\"a\"] }} MapAttempts={stats.MapAttempts} MapErrors={stats.MapErrors} EntriesCount={stats.EntriesCount} IsStale={stats.IsStale} State={stats.State} " +
                               $"errors=[{string.Join(" | ", errors.Select(x => $"{x.Action} {x.Document}: {x.Error}"))}]";
@@ -172,14 +178,22 @@ namespace InterversionTests
                 ? GetDocumentStore(new Options { ModifyDatabaseRecord = record => record.Settings[engineKey] = PinnedIndexingEngine }, caller: caller)
                 : await GetDocumentStoreAsync(server, new InterversionTestOptions { ModifyDatabaseRecord = record => record.Settings[engineKey] = PinnedIndexingEngine }, database: caller);
 
-            BuildNumber build = await store.Maintenance.Server.SendAsync(new GetBuildNumberOperation());
-            _output.WriteLine($"[{server}] server at {store.Urls[0]}: FullVersion={build.FullVersion} ProductVersion={build.ProductVersion} BuildVersion={build.BuildVersion} CommitHash={build.CommitHash} engine={PinnedIndexingEngine}");
-            if (server == CurrentServer)
-                Assert.False(build.FullVersion.StartsWith(BaselineServerVersion, StringComparison.Ordinal), $"The current server reported the baseline version {build.FullVersion}.");
-            else
-                Assert.StartsWith(server, build.FullVersion, StringComparison.Ordinal);
+            try
+            {
+                BuildNumber build = await store.Maintenance.Server.SendAsync(new GetBuildNumberOperation());
+                _output.WriteLine($"[{server}] server at {store.Urls[0]}: FullVersion={build.FullVersion} ProductVersion={build.ProductVersion} BuildVersion={build.BuildVersion} CommitHash={build.CommitHash} engine={PinnedIndexingEngine}");
+                if (server == CurrentServer)
+                    Assert.False(build.FullVersion.StartsWith(BaselineServerVersion, StringComparison.Ordinal), $"The current server reported the baseline version {build.FullVersion}.");
+                else
+                    Assert.StartsWith(server, build.FullVersion, StringComparison.Ordinal);
 
-            return store;
+                return store;
+            }
+            catch
+            {
+                store.Dispose();
+                throw;
+            }
         }
 
         private sealed class Item
@@ -203,7 +217,7 @@ namespace InterversionTests
         {
             Assert.True(File.Exists(generatorPath), $"Released client generator assembly was not found at '{generatorPath}'.");
 
-            var process = await ReleasedClientGeneratorCache.RunProcess("dotnet", Environment.CurrentDirectory, TimeSpan.FromMinutes(5), generatorPath);
+            var process = await ReleasedClientGeneratorCache.RunProcess(ReleasedClientGeneratorCache.DotnetHost, Environment.CurrentDirectory, TimeSpan.FromMinutes(5), generatorPath);
             Assert.True(process.ExitCode == 0, $"Released client generator exited with {process.ExitCode}.\nSTDOUT:\n{process.StandardOutput}\nSTDERR:\n{process.StandardError}");
 
             var result = JsonSerializer.Deserialize<GeneratorOutput>(process.StandardOutput);

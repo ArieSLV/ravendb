@@ -7,6 +7,7 @@ using Raven.Client.Documents;
 using Raven.Client.Documents.Indexes;
 using Raven.Client.Documents.Linq;
 using Raven.Client.Documents.Operations.Indexes;
+using Raven.Client.Exceptions.Documents.Compilation;
 using Raven.Server.Documents.Indexes.Static;
 using Raven.Server.Documents.Indexes.Static.Linq;
 using Tests.Infrastructure;
@@ -19,6 +20,777 @@ namespace SlowTests.Tests.Indexes
     {
         public DynamicEnumerableIndexesTests(ITestOutputHelper output) : base(output)
         {
+        }
+
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("range-constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("distinct-concat", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("expression-union-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NativeSequenceOriginsSurviveEnclosingGeneratedCalls(Options options, string scenario)
+        {
+            (string expression, string source) = scenario switch
+            {
+                "range-constructor" => ("Enumerable.Count(item.Tags, tag => Enumerable.Range(0, 1).Select(i => new Probe(Enumerable.Distinct(new[] {1,1,2})).Value).First() == 7) == 2",
+                    "using System; using System.Collections.Generic;\n[Obsolete(\"Old type\", false)] public sealed class Legacy {}\n#pragma warning disable CS0618\npublic sealed class Probe { internal Probe(IEnumerable<object> values) { Value = 7; } internal Probe(Legacy value) { Value = -1; } public int Value {get;} }\n#pragma warning restore CS0618"),
+                "distinct-concat" => ("Enumerable.Count(Enumerable.Distinct(Enumerable.Concat<object>(Enumerable.Distinct(new[] {1,2,2}), item.Tags))) == 4", ""),
+                "expression-union-control" => ("Enumerable.Count(item.Tags, tag => ExpressionProbe.Evaluate(() => Enumerable.Union(Enumerable.Distinct(new[] {1,1}), new[] {2}).Count()) == 2) == 2", ExpressionProbeSources),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = new Dictionary<string, string>();
+            if (source.Length != 0)
+                sources["Probe.cs"] = source;
+            AssertPrimitiveArrayExpression(options, expression,
+                new PrimitiveArrayItem { Tags = new[] { "a", "b" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(item.Group, c => c != null) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Where(item.Group, c => c != null)) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Any(item.Group, c => c.ToString() == \"b\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Select(item.Group, c => c.ToString())) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(\"abc\", c => c != null) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((dynamic)\"abc\", c => c != null) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ExplicitEnumerableTextDelegatesUseCharacterValues(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Group = "abc" });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("stored-null", "IndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-null", "LastIndexOf", 3, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-document-null", "IndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-document-null", "LastIndexOf", 3, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-null", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-null", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("computed-integer", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("computed-integer", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("raw-float", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("raw-float", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("raw-character", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("raw-character", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-first-integer", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-first-integer", "LastIndexOf", 2, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-last-integer", "IndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-last-integer", "LastIndexOf", 3, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-first-null", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-first-null", "LastIndexOf", 4, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-last-null", "IndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-last-null", "LastIndexOf", 4, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-number", "IndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-number", "LastIndexOf", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-text", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-text", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-character", "IndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-character", "LastIndexOf", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-null", "IndexOf", -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-null", "LastIndexOf", -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultArrayPositionMatchesMembership(Options options, string shape, string method, int expected)
+        {
+            string source = shape switch
+            {
+                "concat-null" or "mixed-last-null" => "Enumerable.Concat(item.Tags, new object[] { default(object) })",
+                "computed-integer" => "Enumerable.Concat(item.Tags, new object[] { item.Group.Length })",
+                "raw-float" => "Enumerable.Concat(item.Tags, new object[] { 1f })",
+                "raw-character" => "Enumerable.Concat(item.Tags, new object[] { 'a' })",
+                "mixed-first-integer" => "Enumerable.Concat(new object[] { 1 }, item.Values)",
+                "mixed-last-integer" => "Enumerable.Concat(item.Values, new object[] { 1 })",
+                "mixed-first-null" => "Enumerable.Concat(new object[] { default(object) }, item.Tags)",
+                "stored-number" => "item.Values",
+                _ => "item.Tags"
+            };
+            string needle = shape switch
+            {
+                "concat-null" or "stored-document-null" or "mixed-first-null" or "mixed-last-null" => "(object)item.Missing",
+                "computed-integer" => "3",
+                "raw-float" => "1f",
+                "raw-character" or "stored-character" => "'a'",
+                "mixed-first-integer" or "mixed-last-integer" or "stored-number" => "1",
+                "stored-text" => "\"a\"",
+                _ => "default(object)"
+            };
+            const string indexName = "PrimitiveArrays/PositionMembership";
+            using var store = GetDocumentStore(options);
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems let values = " + source + " select new { Found = values.Contains(" + needle + "), Position = values." + method + "(" + needle + ") }" },
+                Fields =
+                {
+                    ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes },
+                    ["Position"] = new IndexFieldOptions { Storage = FieldStorage.Yes }
+                }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem
+                {
+                    Group = "abc",
+                    Tags = shape is "stored-null" or "stored-document-null" or "mixed-first-null" or "mixed-last-null" or "stored-text" or "stored-character" ? new[] { "a", null, "b", null } : Array.Empty<string>(),
+                    Values = new[] { 5L, 1L, 5L }
+                });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+            {
+                var result = session.Advanced.RawQuery<PositionMembershipResult>($"from index '{indexName}' select Found, Position").Single();
+                Assert.Equal(expected >= 0, result.Found);
+                Assert.Equal(expected, result.Position);
+            }
+        }
+
+        private sealed class PositionMembershipResult
+        {
+            public bool Found { get; set; }
+            public int Position { get; set; }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("normal", 1, 2, false, 2, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("normal", 1, 2, true, 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty", 0, 0, false, -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty", 0, 0, true, -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-invalid", 5, 1, false, -20, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-invalid", 5, 1, true, -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("index-invalid", 5, 1, false, -20, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("index-invalid", 5, 1, true, -20, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("count-invalid", 0, 5, false, -30, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("count-invalid", 0, 5, true, -30, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ignored-negative-count", 0, -2, false, 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ignored-negative-count", 0, -2, true, 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ArrayPositionKeepsRangeValidation(Options options, string shape, int start, int count, bool last, int expected)
+        {
+            const string indexName = "PrimitiveArrays/PositionRange";
+            using var store = GetDocumentStore(options);
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Position = PositionRanges.Read(item.Tags, default(object), " + start + ", " + count + ", " + last.ToString().ToLowerInvariant() + ") }" },
+                Fields = { ["Position"] = new IndexFieldOptions { Storage = FieldStorage.Yes } },
+                AdditionalSources =
+                {
+                    ["PositionRanges.cs"] = "using System; public static class PositionRanges { public static int Read(dynamic values, object needle, int start, int count, bool last) { try { return last ? values.LastIndexOf(needle,start,count) : values.IndexOf(needle,start,count); } catch(ArgumentOutOfRangeException e) { return e.ParamName == \"index\" ? -20 : e.ParamName == \"count\" ? -30 : -40; } } }"
+                }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem
+                {
+                    Tags = shape.StartsWith("empty", StringComparison.Ordinal) ? Array.Empty<string>() : shape == "normal" ? new[] { null, "x", null, "y" } : new string[] { null }
+                });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+            {
+                var result = session.Advanced.RawQuery<PositionMembershipResult>($"from index '{indexName}' select Position").Single();
+                Assert.Equal(expected, result.Position);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("concat-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("where-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("where-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("select-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("select-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("distinct-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("distinct-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("skip-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("skip-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-clr-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-null-comparer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-default-comparer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-custom-comparer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-null-missing-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-null-document-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("non-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("member-where-missing", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("member-where-document-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-list-materialization", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-text-hit-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultNullMembershipIsStableAcrossMaterialization(Options options, string shape)
+        {
+            const string concatenated = "Enumerable.Concat(item.Tags, new object[] { default(object) })";
+            string kind = shape.Split('-')[0];
+            string source = kind switch
+            {
+                "where" => "Enumerable.Where(" + concatenated + ", value => true)",
+                "select" => "Enumerable.Select(item.Tags, value => default(object))",
+                "distinct" => "Enumerable.Distinct(" + concatenated + ")",
+                "skip" => "Enumerable.Skip(" + concatenated + ", 0)",
+                "member" => "(" + concatenated + ").Where(value => true)",
+                "stored" => "item.Tags",
+                "empty" => "Enumerable.Concat(item.Tags, new object[0])",
+                "non" => "Enumerable.Concat(item.Tags, new object[] { \"present\" })",
+                _ => concatenated
+            };
+            string needle = shape == "concat-clr-null-control" ? "default(object)" :
+                shape == "concat-text-hit-control" ? "\"present\"" :
+                shape.Contains("document", StringComparison.Ordinal) ? "(object)item.Needle" : "(object)item.Missing";
+            string comparer = shape switch
+            {
+                "concat-null-comparer" => ", null",
+                "concat-default-comparer" => ", EqualityComparer<object>.Default",
+                "concat-custom-comparer" => ", new NativeObjectComparer()",
+                _ => ""
+            };
+            string materialized = shape == "concat-list-materialization" ? "Enumerable.ToList(values)" : "Enumerable.ToArray(values)";
+            bool expected = shape is not ("concat-custom-comparer" or "empty-control" or "non-null-control");
+            string[] tags = kind == "select" ? new[] { "seed" } : kind == "stored" ? new string[] { null } :
+                shape == "concat-text-hit-control" ? new[] { "present" } : Array.Empty<string>();
+            const string indexName = "PrimitiveArrays/NullMembership";
+            var definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.NullMembershipItems let values = " + source + " select new { Direct = Enumerable.Contains(values, " + needle + comparer + "), Materialized = Enumerable.Contains(" + materialized + ", " + needle + comparer + ") }" },
+                Fields =
+                {
+                    ["Direct"] = new IndexFieldOptions { Storage = FieldStorage.Yes },
+                    ["Materialized"] = new IndexFieldOptions { Storage = FieldStorage.Yes }
+                }
+            };
+            if (shape == "concat-custom-comparer")
+                definition.AdditionalSources["NativeObjectComparer.cs"] = "using System.Collections.Generic; internal sealed class NativeObjectComparer : IEqualityComparer<object> { bool IEqualityComparer<object>.Equals(object first, object second) => EqualityComparer<object>.Default.Equals(first, second); int IEqualityComparer<object>.GetHashCode(object value) => value == null ? 0 : value.GetHashCode(); }";
+            using var store = GetDocumentStore(options);
+            store.Maintenance.Send(new PutIndexesOperation(definition));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new NullMembershipItem { Tags = tags, Needle = null }, "nullMembershipItems/1");
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+            {
+                var result = session.Advanced.RawQuery<NullMembershipResult>($"from index '{indexName}' select Direct, Materialized").Single();
+                Assert.Equal(expected, result.Materialized);
+                Assert.Equal(expected, result.Direct);
+            }
+        }
+
+        private sealed class NullMembershipItem
+        {
+            public string[] Tags { get; set; }
+            public object Needle { get; set; }
+        }
+
+        private sealed class NullMembershipResult
+        {
+            public bool Direct { get; set; }
+            public bool Materialized { get; set; }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("shadowed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("renamed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("same-types", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("triple", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constraint", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ConstructorAdaptersPreserveOwnerParameterScopes(Options options, string shape)
+        {
+            string inner = shape is "renamed" or "constraint" ? "U" : "T";
+            string ownerType = shape is "same-types" or "constraint" ? "string" : "int";
+            string innerType = shape == "constraint" ? "List<string>" : "string";
+            string constraint = shape == "constraint" ? " where U : IEnumerable<T>" : "";
+            string optional = shape == "default" ? ", " + inner + " seed = default(" + inner + ")" : "";
+            string members = "internal class Inner<" + inner + ">" + constraint + " { internal Inner(IEnumerable<object> values" + optional + ") {} internal Inner(string value) {} internal int Flag { get; set; } internal int Value => " + (shape == "initializer" ? "Flag" : "1") + "; }";
+            string source = "using System.Collections.Generic; internal class Outer<T> { " + (shape == "triple" ? "internal class Middle<T> { " + members + " }" : members) + " }";
+            string type = "Outer<" + ownerType + ">." + (shape == "triple" ? "Middle<long>." : "") + "Inner<" + innerType + ">";
+            string creation = "new " + type + "(Enumerable.Distinct(item.Tags))" + (shape == "initializer" ? " { Flag = 1 }" : "");
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/OwnerParameterScopes";
+            var definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Found = Enumerable.Count(item.Tags, tag => (" + creation + ").Value == 1) == 1 }" },
+                AdditionalSources = { ["Owners.cs"] = source },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            };
+            Exception compilationError = Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(definition)));
+            Assert.Null(compilationError);
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Tags = new[] { "gate" } });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("duplicate-constructor", "CS0111", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("duplicate-method", "CS0111", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unresolved-control", "CS0103", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void InvalidSequenceConsumersKeepCompilationDiagnostics(Options options, string shape, string diagnostic)
+        {
+            (string source, string expression) = shape switch
+            {
+                "duplicate-constructor" => ("using System.Collections.Generic; internal class Probe { internal Probe(IEnumerable<object> values) {} internal Probe(IEnumerable<object> values) {} internal int Value => 1; }", "(new Probe(Enumerable.Distinct(item.Tags))).Value == 1"),
+                "duplicate-method" => ("using System.Collections.Generic; internal static class Probe { internal static int Read(IEnumerable<object> values) => 1; internal static int Read(IEnumerable<object> values) => 1; }", "Probe.Read(Enumerable.Distinct(item.Tags)) == 1"),
+                _ => ("", "MissingHelper.Read(item.Tags) == 1")
+            };
+            using var store = GetDocumentStore(options);
+            string indexName = "PrimitiveArrays/CompilationErrors/" + shape;
+            var definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Count = Enumerable.Count(item.Tags, tag => " + expression + ") }" }
+            };
+            if (source.Length != 0)
+                definition.AdditionalSources["Probe.cs"] = source;
+            var error = Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(definition)));
+            Assert.Contains(indexName, error.Message);
+            Assert.Contains(diagnostic, error.Message);
+            Assert.Contains(shape == "unresolved-control" ? "MissingHelper" : "Probe", error.Message);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", "native", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "null-key", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "generic-only", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "native", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "null-key", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "generic-only", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "native", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "null-key", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "generic-only", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "native", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "null-key", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "generic-only", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TypedOrderingComparersKeepNativeKeyContracts(Options options, string method, string contract)
+        {
+            bool descending = method.EndsWith("Descending", StringComparison.Ordinal);
+            string keyType = contract == "generic-only" ? "string" : "IComparable";
+            string key = contract == "generic-only" ? "x => x.ToString()" : contract == "null-key" ? "x => x.ToString() == \"empty\" ? null : (IComparable)x" : "x => (IComparable)x";
+            string comparer = contract switch
+            {
+                "native" => "Comparer<IComparable>.Create((x,y) => x is string && y is string ? StringComparer.Ordinal.Compare(y.ToString(),x.ToString()) : StringComparer.Ordinal.Compare(x.ToString(),y.ToString()))",
+                "null-key" => "Comparer<IComparable>.Create((x,y) => x is null ? (y is null ? 0 : 1) : y is null ? -1 : StringComparer.Ordinal.Compare(x.ToString(),y.ToString()))",
+                _ => "new LengthComparer()"
+            };
+            string receiver = method.StartsWith("Then", StringComparison.Ordinal) ? "(DynamicArray)tags.OrderBy((Func<object, object>)(_ => 0))" : "tags";
+            string expected = contract == "null-key" ? (descending ? "empty" : "a") : contract == "generic-only" ? (descending ? "bb" : "a") : descending ? "b" : "a";
+            string source = """
+                using System;
+                using System.Collections.Generic;
+                using System.Linq;
+                using Raven.Server.Documents.Indexes.Static;
+                internal static class KeyContractProbe
+                {
+                    internal static bool Matches(DynamicBlittableJson item)
+                    {
+                        DynamicArray tags = (DynamicArray)((dynamic)item).Tags;
+                        DynamicArray ordered = RECEIVER;
+                        Func<object, KEYTYPE> key = KEY;
+                        var comparer = COMPARER;
+                        string expected = Enumerable.METHOD<object, KEYTYPE>(ordered, key, comparer).First().ToString();
+                        if (expected != "EXPECTED")
+                            throw new InvalidOperationException("BCL control returned " + expected);
+                        string actual = ordered.METHOD(key, comparer).First().ToString();
+                        return actual == expected;
+                    }
+                    private sealed class LengthComparer : IComparer<string>
+                    {
+                        int IComparer<string>.Compare(string x, string y) => x.Length.CompareTo(y.Length);
+                    }
+                }
+                """;
+            source = source.Replace("RECEIVER", receiver).Replace("KEYTYPE", keyType).Replace("KEY", key).Replace("COMPARER", comparer).Replace("METHOD", method).Replace("EXPECTED", expected);
+            string[] tags = contract == "null-key" ? new[] { "empty", "a" } : contract == "generic-only" ? new[] { "bb", "a" } : new[] { "a", "b" };
+            AssertPrimitiveArrayExpression(options, "KeyContractProbe.Matches(item)",
+                new PrimitiveArrayItem { Tags = tags }, new Dictionary<string, string> { ["KeyContractProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("sequence-forward", "omitted", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-forward", "omitted", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-forward", "null", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-forward", "null", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-forward", "default", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-forward", "default", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "omitted", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "omitted", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "null", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "null", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "default", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence-reverse", "default", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "omitted", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "omitted", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "null", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "null", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "default", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-stored", "default", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "omitted", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "omitted", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "null", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "null", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "default", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains-array", "default", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultTextEqualityRejectsReplacementOfLoneSurrogates(Options options, string operation, string comparer, bool cached)
+        {
+            string suffix = comparer switch { "null" => ", (IEqualityComparer<object>)null", "default" => ", EqualityComparer<object>.Default", _ => "" };
+            string expression = operation switch
+            {
+                "sequence-forward" => "Enumerable.SequenceEqual(new object[] { needle }, tags" + suffix + ")",
+                "sequence-reverse" => "Enumerable.SequenceEqual(tags, new object[] { needle }" + suffix + ")",
+                "contains-stored" when comparer == "omitted" => "item.Tags.Contains(needle)",
+                "contains-stored" => "Enumerable.Contains((IEnumerable<object>)item.Tags, (object)needle" + suffix + ")",
+                _ => "Enumerable.Contains(tags, (object)needle" + suffix + ")"
+            };
+            string lets = "let tags = (object[])item.Tags.ToArray() let needle = ((string)item.Group).Substring(0, 1) " + (cached ? "let cached = tags[0].ToString() " : "");
+            AssertPrimitiveArrayExpression(options, (cached ? "cached.Length == 1 && " : "") + "!(" + expression + ")",
+                new PrimitiveArrayItem { Group = "\U0001F600", Tags = new[] { "\uFFFD" } }, lets: lets);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CustomTextEqualityRetainsItsOwnSurrogateContract(Options options, bool cached)
+        {
+            string lets = "let tags = (object[])item.Tags.ToArray() let needle = ((string)item.Group).Substring(0, 1) " + (cached ? "let cached = tags[0].ToString() " : "");
+            string compare = "Enumerable.SequenceEqual(tags, new object[] { needle }, EqualityComparer<object>.Create((x,y) => EqualityComparer<object>.Default.Equals(x,y), x => 0))";
+            AssertPrimitiveArrayExpression(options, (cached ? "cached.Length == 1 && !(" : "(") + compare + ")",
+                new PrimitiveArrayItem { Group = "\U0001F600", Tags = new[] { "\uFFFD" } }, lets: lets);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("direct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("let", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("conditional", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cast", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NativeQuerySourcesKeepReferenceElementTypes(Options options, string shape)
+        {
+            string query = shape switch
+            {
+                "direct" => "from word in Enumerable.Distinct(new[] { \"abc\" }) select word.Count()",
+                "let" => "from gate in new[] { \"x\" } let words = Enumerable.Distinct(new[] { \"abc\" }) from word in words select word.Count()",
+                "conditional" => "from word in ((string)item.Group == \"array\" ? Enumerable.Distinct(new[] { \"abc\" }) : new[] { \"abc\" }) select word.Count()",
+                "cast" => "from word in Enumerable.Distinct(new[] { \"abc\" }) select ((string)word).Count()",
+                _ => throw new ArgumentOutOfRangeException(nameof(shape))
+            };
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/NativeQuerySource";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "docs.PrimitiveArrayItems.Select(item => new { Found = Enumerable.Count((IEnumerable<object>)item.Tags, tag => (" + query + ").Single() == 3) == 1 })" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Tags = new[] { "gate" }, Group = "array" });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("method", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("named", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("direct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-direct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("expanded", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-expanded", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ContextualConsumersPreserveParamsArrayForm(Options options, string shape)
+        {
+            const string array = "new IEnumerable<object>[] { new object[] { \"a\" }, new object[] { \"b\" } }";
+            string argument = "(IEnumerable<object>[])(object)((string)item.Group == \"array\" ? " + array + " : Enumerable.Distinct(new object[] { \"fallback\" }))";
+            string call = shape switch
+            {
+                "method" => "ParamsProbe.Pack(() => 1, " + argument + ")",
+                "constructor" => "new ParamsProbe(() => 1, " + argument + ").Count",
+                "named" => "ParamsProbe.Pack(values: " + argument + ", check: () => 1)",
+                "direct" => "ParamsProbe.Pack(() => 1, " + array + ")",
+                "constructor-direct" => "new ParamsProbe(() => 1, " + array + ").Count",
+                "expanded" => "ParamsProbe.Pack(() => 1, Enumerable.Distinct(new object[] { \"a\" }), Enumerable.Distinct(new object[] { \"b\" }))",
+                "constructor-expanded" => "new ParamsProbe(() => 1, Enumerable.Distinct(new object[] { \"a\" }), Enumerable.Distinct(new object[] { \"b\" })).Count",
+                _ => throw new ArgumentOutOfRangeException(nameof(shape))
+            };
+            const string source = """
+                using System;
+                using System.Collections.Generic;
+                internal sealed class ParamsProbe
+                {
+                    internal int Count;
+                    internal ParamsProbe(Func<int> check, params IEnumerable<object>[] values) { Count = Pack(check, values); }
+                    internal static int Pack(Func<int> check, params IEnumerable<object>[] values) => check() == 1 ? values.Length : -1;
+                }
+                """;
+            AssertPrimitiveArrayExpression(options,
+                "Enumerable.Count((IEnumerable<object>)item.Tags, tag => " + call + " == 2) == 1",
+                new PrimitiveArrayItem { Tags = new[] { "gate" }, Group = "array" },
+                new Dictionary<string, string> { ["ParamsProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Math.Abs", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Math.Abs", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("x => x", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("x => x", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void GeneratedRangeTypesIgnoreCustomerNames(Options options, string selector, bool customerType)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/RangeFrameworkType";
+            var definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "docs.PrimitiveArrayItems.Take(1).Select(item => new { Found = Enumerable.Count(new[] { \"gate\" }, tag => Enumerable.Range(0, 2).Select(" + selector + (selector == "Math.Abs" ? ").Sum() == 1" : ").Count() == 2") + ") == 1 })" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            };
+            if (customerType)
+                definition.AdditionalSources["Names.cs"] = "public sealed class IEnumerable<T> { }";
+            Exception compilationError = Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(definition)));
+            Assert.Null(compilationError);
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem());
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TypedStringOrderingUsesCurrentCulture(Options options, string method)
+        {
+            string receiver = "new[] { \"ä\", \"z\" }";
+            if (method.StartsWith("Then", StringComparison.Ordinal))
+                receiver += ".OrderBy((Func<string, int>)(x => 0))";
+            string key = "." + method + "((Func<string, string>)(x => x)";
+            string actual = receiver + key + ").First()";
+            string expected = receiver + key + ", StringComparer.CurrentCulture).First()";
+            bool descending = method.EndsWith("Descending", StringComparison.Ordinal);
+            string first = descending ? "ä" : "z";
+            string englishFirst = descending ? "z" : "ä";
+            const string source = """
+                using System;
+                using System.Globalization;
+                internal static class CultureProbe
+                {
+                    internal static bool Matches(string locale, Func<string> actual, Func<string> expected, string first)
+                    {
+                        CultureInfo previous = CultureInfo.CurrentCulture;
+                        try
+                        {
+                            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(locale);
+                            string baseline = expected();
+                            return baseline == first && actual() == baseline;
+                        }
+                        finally { CultureInfo.CurrentCulture = previous; }
+                    }
+                }
+                """;
+            AssertPrimitiveArrayExpression(options,
+                "CultureProbe.Matches(\"en-US\", (Func<string>)(() => " + actual + "), (Func<string>)(() => " + expected + "), \"" + englishFirst + "\") && " +
+                "CultureProbe.Matches(\"sv-SE\", (Func<string>)(() => " + actual + "), (Func<string>)(() => " + expected + "), \"" + first + "\")",
+                new PrimitiveArrayItem { Group = "sv-SE" },
+                new Dictionary<string, string> { ["CultureProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("source.ToString()", -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new int[] { 1, 2 }", -1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new object[] { source.ToString() }", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CustomerDistinctPreservesStaticResultConversion(Options options, string result, int expectedCount)
+        {
+            string source = """
+                using System;
+                namespace Raven.Server.Documents.Indexes.Static.Generated
+                {
+                    internal static class Enumerable
+                    {
+                        internal static object Distinct(object source) => RESULT;
+                    }
+                    internal static class Probe
+                    {
+                        internal static int Read(Func<int> count)
+                        {
+                            try { return count(); }
+                            catch (InvalidCastException) { return -1; }
+                        }
+                    }
+                }
+                """;
+            AssertPrimitiveArrayExpression(options,
+                "Probe.Read((Func<int>)(() => Enumerable.Distinct((object)item.Group).Count())) == " + expectedCount,
+                new PrimitiveArrayItem { Group = "abc" },
+                new Dictionary<string, string> { ["Customer.cs"] = source.Replace("RESULT", result) });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("extension", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("static", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("array", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CustomerExtensionReceiverPreservesSelectedOverload(Options options, string shape)
+        {
+            using var store = GetDocumentStore(options);
+            string call = shape switch
+            {
+                "extension" => """Enumerable.Distinct(new[] { "a", "a" }).Pick(marker: 42, label: "x")""",
+                "static" => """Picks.Pick(Enumerable.Distinct(new[] { "a", "a" }), marker: 42, label: "x")""",
+                "array" => """new[] { "a", "a" }.Pick(marker: 42, label: "x")""",
+                _ => throw new ArgumentOutOfRangeException(nameof(shape))
+            };
+            const string indexName = "PrimitiveArrays/CustomerExtensionTarget";
+            var definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Found = Enumerable.Count(item.Tags, tag => " + call + " == \"old\") == 1 }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } },
+                AdditionalSources = { ["Picks.cs"] = """
+                    using System.Collections.Generic;
+                    internal static class Picks
+                    {
+                        internal static string Pick(this IEnumerable<object> values, object marker, object label) => "old";
+                        internal static string Pick<T>(this IEnumerable<T> values, T marker, string label) => "new";
+                    }
+                    """ }
+            };
+            Exception compilationError = Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(definition)));
+            Assert.Null(compilationError);
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Tags = new[] { "gate" } });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".Where(x => x is string)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".Skip(1).Take(2)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".Reverse().Reverse()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".OrderBy(x => x.ToString()).Reverse()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".OfType<string>()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".Cast<object>()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(".TakeWhile(x => true).SkipWhile(x => false)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ConcatDerivedSequencesPreserveExistingValues(Options options, string operation)
+        {
+            AssertPrimitiveArrayExpression(options,
+                "Enumerable.Concat(item.Tags, new[] { \"2024-01-01T00:00:00.0000000Z\" })" + operation + ".Last() is string",
+                new PrimitiveArrayItem { Tags = new[] { "a", "b" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ConcatFilteringKeepsValuesUsableByFollowingProjection(Options options)
+        {
+            AssertPrimitiveArrayExpression(options,
+                """Enumerable.Concat(item.Tags, new[] { "2024-01-01T00:00:00.0000000Z" }).Where(x => x is string).Select(x => x.Substring(0, 4)).Last() == "2024" """,
+                new PrimitiveArrayItem { Tags = Array.Empty<string>() });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("item.Tags.Select(x => \"2024-01-01T00:00:00.0000000Z\").First() is DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.Select(x => null).Select(x => x.Missing).Count() == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Concat(item.Tags, new[] { \"suffix\" }).Select(x => null).Select(x => x.Missing).Count() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceProjectionsKeepDynamicValueNormalization(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a", "b" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TypedArrayOrderingPreservesNullKeyBodies(Options options, string method, bool block)
+        {
+            bool descending = method.EndsWith("Descending", StringComparison.Ordinal);
+            string source = descending ? "new[] { 1, 3 }" : "new[] { 3, 1 }";
+            if (method.StartsWith("Then", StringComparison.Ordinal))
+                source += ".OrderBy(x => 0)";
+            string selector = block ? "x => { return x > 1 ? null : default(object); }" : "x => x > 1 ? null : default(object)";
+            AssertPrimitiveArrayExpression(options, source + "." + method + "(" + selector + ").First() == " + (descending ? "1" : "3"),
+                new PrimitiveArrayItem());
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", "expression", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "expression", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "block", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "block", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "reversed", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", "reversed", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "expression", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "expression", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "block", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "block", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "reversed", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "reversed", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "expression", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "expression", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "block", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "block", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "reversed", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "reversed", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "expression", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "expression", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "block", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "block", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "reversed", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "reversed", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ArrayOrderingPreservesDocumentNullKeys(Options options, string method, string body, bool explicitNull)
+        {
+            using var store = GetDocumentStore(options);
+            bool descending = method.EndsWith("Descending", StringComparison.Ordinal);
+            string source = descending ? "new[] { \"a\", \"b\" }" : "new[] { \"b\", \"a\" }";
+            if (method.StartsWith("Then", StringComparison.Ordinal))
+                source += ".OrderBy(x => 0)";
+            string selector = body switch
+            {
+                "expression" => "x => x == \"b\" ? item.Missing : null",
+                "block" => "x => { return x == \"b\" ? item.Missing : null; }",
+                "reversed" => "x => x == \"b\" ? null : item.Missing",
+                _ => throw new ArgumentOutOfRangeException(nameof(body))
+            };
+            const string indexName = "Items/NullableOrderingKeys";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.Items select new { Found = " + source + "." + method + "(" + selector + ").First() == \"" + (descending ? "a" : "b") + "\" }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            }));
+            using (var session = store.OpenSession())
+            {
+                object item = explicitNull ? new { Name = "sample", Missing = (object)null } : new { Name = "sample" };
+                session.Store(item, "items/1");
+                session.Advanced.GetMetadataFor(item)["@collection"] = "Items";
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' where id() = 'items/1' select Found")
+                    .Single().Found, explicitNull ? "JSON null" : "missing field");
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
@@ -166,13 +938,64 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
-        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
-        public void ClrStringOrderingPreservesCultureComparerDuringIndexing(Options options)
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ClrStringOrderingPreservesCultureComparerDuringIndexing(Options options, bool additionalLinqReference)
         {
-            AssertPersistedStringOrderingExpression(options, "new string[] { \"B\", \"a\" }.OrderBy(x => x, StringComparer.InvariantCulture).First() == \"a\"");
+            AssertPersistedStringOrderingExpression(options, "new string[] { \"B\", \"a\" }.OrderBy(x => x, StringComparer.InvariantCulture).First() == \"a\"", additionalLinqReference);
         }
 
-        private void AssertPersistedStringOrderingExpression(Options options, string expression)
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => Keys.Text(x).Length, Comparer<dynamic>.Default).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderByDescending(x => Keys.Text(x).Length, (IComparer<dynamic>)Comparer<object>.Default).First() == \"aa\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => 0).ThenBy(x => Keys.Text(x).Length, Comparer<dynamic>.Default).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => 0).ThenByDescending(x => Keys.Text(x).Length, Comparer<dynamic>.Default).First() == \"aa\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => Keys.Text(x).Length, Keys.DynamicComparer()).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => x.Length, Comparer<int>.Default).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => x.Length, Comparer<int>.Default).ThenBy(x => Keys.Text(x).Length).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new string[] { \"aa\", \"b\" }.OrderBy(x => Keys.Text(x).Length).First() == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ClrArrayOrderingPreservesReleasedComparerBinding(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "gate" } },
+                new Dictionary<string, string>
+                {
+                    ["Keys.cs"] = """using System.Collections.Generic; internal static class Keys { internal static object Text(string value) => value; internal static IComparer<dynamic> DynamicComparer() => Comparer<dynamic>.Default; }"""
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(null, item.Tags).Any()), false) == \"ArgumentNullException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(null, item.Tags).Any()), true) == \"first\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(item.Tags, null).Any()), false) == \"ArgumentNullException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(item.Tags, null).Any()), true) == \"second\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(OperandErrorProbe.Missing(), item.Tags).Any()), false) == \"ArgumentNullException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(OperandErrorProbe.Missing(), item.Tags).Any()), true) == \"first\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(default(object), item.Tags).Any()), false) == \"ArgumentNullException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(default(object), item.Tags).Any()), true) == \"first\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(1L, item.Tags).Any()), false) == \"InvalidCastException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.Concat(item.Tags, 1L).Any()), false) == \"InvalidCastException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.OrderBy((IEnumerable)null, (Func<dynamic,dynamic>)(x => x), (object)null).Any()), false) == \"ArgumentNullException\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OperandErrorProbe.Read((Func<bool>)(() => DynamicEnumerable.OrderBy((IEnumerable)null, (Func<dynamic,dynamic>)(x => x), (object)null).Any()), true) == \"source\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DynamicSequenceOperandsPreserveNativeArgumentErrors(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a" } },
+                new Dictionary<string, string>
+                {
+                    ["OperandErrorProbe.cs"] = """
+                        using System; internal static class OperandErrorProbe
+                        {
+                            internal static object Missing() => null;
+                            internal static string Read(Func<bool> action, bool parameter)
+                            {
+                                try { action(); return "no error"; }
+                                catch (Exception error) { return parameter ? (error as ArgumentException)?.ParamName : error.GetType().Name; }
+                            }
+                        }
+                        """
+                });
+        }
+
+        private void AssertPersistedStringOrderingExpression(Options options, string expression, bool additionalLinqReference = false)
         {
             using var store = GetDocumentStore(options);
             const string indexName = "PrimitiveArrays/ClrStringLambdaBinding";
@@ -181,7 +1004,8 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
             {
                 Name = indexName,
                 Maps = { map },
-                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } },
+                AdditionalAssemblies = additionalLinqReference ? new HashSet<AdditionalAssembly> { AdditionalAssembly.FromPath(typeof(Enumerable).Assembly.Location) } : null
             }));
             Assert.Equal(map, Assert.Single(store.Maintenance.Send(new GetIndexesOperation(0, 10)).Single().Maps));
             using (var session = store.OpenSession())
@@ -238,6 +1062,7 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
         [RavenData("Enumerable.SequenceEqual(first: new long[] { 1L, 2L }, second: new long[] { 1L, 2L })", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.SequenceEqual(second: new long[] { 1L, 2L }, first: new long[] { 1L, 2L })", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.SequenceEqual(new long[] { 1L, 2L }, second: new long[] { 1L, 2L })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(comparer: null, second: new long[] { 1L, 2L }, first: new long[] { 1L, 2L })", SearchEngineMode = RavenSearchEngineMode.All)]
         public void SequenceEqualPreservesNamedArgumentBindingDuringIndexing(Options options, string expression)
         {
             using var store = GetDocumentStore(options);
@@ -446,12 +1271,16 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
         }
         [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("equals-static", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("equals-object-static", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("equals-instance", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("equals-character", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("comparer-static", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("comparer-object-static", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("comparer-object-receiver", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("comparer-receiver", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("comparer-generic-only", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("collection-static", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("collection-object-static", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("collection-instance", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("collection-null", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("collection-default", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -466,7 +1295,7 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
             {
                 bool character = scenario == "equals-character";
                 lets = "let values = new CustomValues(item.Values, false, " + character.ToString().ToLowerInvariant() + ")";
-                expression = scenario == "equals-instance" ? "values.Contains(5)" : "Enumerable.Contains((IEnumerable<object>)values, (object)" + (character ? "'a'" : "5") + ")";
+                expression = scenario == "equals-instance" ? "values.Contains(5)" : "Enumerable.Contains((" + (scenario == "equals-object-static" ? "object" : "IEnumerable<object>") + ")values, (object)" + (character ? "'a'" : "5") + ")";
                 trace = "values.Trace.ToArray()";
                 expected = character
                     ? new[] { ("hit", true, "97:Char:a"), ("miss", false, "99:Char:a|100:Char:a") }
@@ -476,8 +1305,14 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
             }
             else if (scenario.StartsWith("comparer"))
             {
-                lets = "let comparer = new " + (scenario == "comparer-generic-only" ? "GenericIntNeedleComparer" : "IntNeedleComparer") + "()";
-                expression = scenario == "comparer-receiver" ? "new DynamicArray(item.Values).Contains(5, comparer)" : "Enumerable.Contains((IEnumerable<object>)item.Values, (object)5, (IEqualityComparer<object>)comparer)";
+                lets = "let comparer = new " + (scenario == "comparer-generic-only" ? "GenericIntNeedleComparer" : scenario is "comparer-object-static" or "comparer-object-receiver" ? "NonGenericIntNeedleComparer" : "IntNeedleComparer") + "()";
+                expression = scenario switch
+                {
+                    "comparer-receiver" => "new DynamicArray(item.Values).Contains(5, comparer)",
+                    "comparer-object-receiver" => "new DynamicArray(item.Values).Contains((object)5, (IEqualityComparer)comparer)",
+                    "comparer-object-static" => "Enumerable.Contains((object)new DynamicArray(item.Values), (object)5, (IEqualityComparer)comparer)",
+                    _ => "Enumerable.Contains((IEnumerable<object>)item.Values, (object)5, (IEqualityComparer<object>)comparer)"
+                };
                 trace = "comparer.Trace.ToArray()";
                 expected = new[] { ("hit", true, "Int64/Int32:5/5"), ("miss", false, "Int64/Int32:4/5|Int64/Int32:6/5") };
             }
@@ -487,6 +1322,7 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
                 expression = scenario switch
                 {
                     "collection-instance" => "values.Contains(5)",
+                    "collection-object-static" => "Enumerable.Contains((object)values, (object)5)",
                     "collection-null" => "Enumerable.Contains((IEnumerable<object>)values, (object)99, (IEqualityComparer<object>)null)",
                     "collection-default" => "Enumerable.Contains((IEnumerable<object>)values, (object)5, EqualityComparer<object>.Default)",
                     "collection-custom" => "Enumerable.Contains((IEnumerable<object>)values, (object)5, EqualityComparer<object>.Create((left, right) => object.Equals(left, right)))",
@@ -495,7 +1331,7 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
                 trace = "values.Trace.ToArray()";
                 expected = scenario == "collection-instance"
                     ? new[] { ("hit", false, "collection.Contains:Int64:5"), ("miss", false, "collection.Contains:Int64:5") }
-                    : scenario == "collection-static"
+                    : scenario is "collection-static" or "collection-object-static"
                         ? new[] { ("hit", true, "collection.Contains:Int32:5"), ("miss", false, "collection.Contains:Int32:5") }
                         : new[] { ("hit", scenario != "collection-null", "enumerate"), ("miss", false, "enumerate") };
             }
@@ -557,16 +1393,23 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
-        [RavenData(false, false, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData(true, false, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData(false, true, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData(true, true, SearchEngineMode = RavenSearchEngineMode.All)]
-        public void ContainsPreservesCharacterCallOriginDuringIndexing(Options options, bool instance, bool stored)
+        [RavenData(false, false, "", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, false, "", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(false, true, "", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, true, "", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, false, "null", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, false, "EqualityComparer<object>.Default", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, true, "null", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, true, "EqualityComparer<object>.Default", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ContainsPreservesCharacterCallOriginDuringIndexing(Options options, bool instance, bool stored, string comparer, bool expected)
         {
             using var store = GetDocumentStore(options);
             const string indexName = "PrimitiveArrays/CharacterOrigin";
             string values = stored ? "item.Names" : "item.Names.Select(name => name.ToString().Substring(0, 1))";
-            string expression = instance ? "new DynamicArray(" + values + ").Contains('a')" : "Enumerable.Contains((IEnumerable<object>)" + values + ", (object)'a')";
+            string arguments = instance ? "'a'" : "(object)'a'";
+            if (comparer.Length != 0)
+                arguments += ", " + comparer;
+            string expression = instance ? $"new DynamicArray({values}).Contains({arguments})" : $"Enumerable.Contains((IEnumerable<object>){values}, {arguments})";
             store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
             {
                 Name = indexName,
@@ -582,7 +1425,7 @@ public sealed class TypedContainsValues : DynamicArray, IEnumerable<short>, IEnu
             Indexes.WaitForIndexing(store, allowErrors: true);
             Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
             using (var session = store.OpenSession())
-                Assert.Equal(new[] { ("hit", instance || stored), ("miss", false) }, session.Advanced.RawQuery<ContainsOriginResult>($"from index '{indexName}' select Key, Found").ToList().OrderBy(row => row.Key).Select(row => (row.Key, row.Found)).ToArray());
+                Assert.Equal(new[] { ("hit", expected), ("miss", false) }, session.Advanced.RawQuery<ContainsOriginResult>($"from index '{indexName}' select Key, Found").ToList().OrderBy(row => row.Key).Select(row => (row.Key, row.Found)).ToArray());
         }
 
         private const string ContainsOriginSources = """
@@ -600,6 +1443,13 @@ public sealed class IntNeedleComparer : IEqualityComparer<object>, IEqualityComp
         return left is long number && right is int needle && number == needle;
     }
     int IEqualityComparer<object>.GetHashCode(object value) => 0;
+    int IEqualityComparer.GetHashCode(object value) => 0;
+}
+public sealed class NonGenericIntNeedleComparer : IEqualityComparer
+{
+    private readonly IntNeedleComparer _inner = new IntNeedleComparer();
+    public List<string> Trace => _inner.Trace;
+    public new bool Equals(object left, object right) => _inner.Equals(left, right);
     int IEqualityComparer.GetHashCode(object value) => 0;
 }
 public sealed class GenericIntNeedleComparer : IEqualityComparer<object>
@@ -723,9 +1573,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
             using (var session = store.OpenSession())
             {
-                bool[] results = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").ToList()
-                    .Select(x => x.Found).OrderBy(x => x).ToArray();
-                Assert.Equal(new[] { false, true }, results);
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' as entry where entry.Group = 'match' select entry.Found").Single().Found);
+                Assert.False(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' as entry where entry.Group = 'mismatch' select entry.Found").Single().Found);
             }
         }
 
@@ -750,6 +1599,52 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("System.Linq.Enumerable.Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("@Enumerable.Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable/* receiver */.Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.@Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable./* method */Contains(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.SequenceEqual(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.SequenceEqual(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("@Enumerable.SequenceEqual(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable/* receiver */.SequenceEqual(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Count(item.Tags) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.ToArray(item.Tags).Length == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.ToList(item.Tags).Count == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Concat(item.Tags, new[] { \"b\" }).Where(tag => tag != null).Count() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(System.Linq.Enumerable.Distinct(item.Tags)) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Count(item.Tags) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.ToArray(item.Tags).Length == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.ToList(item.Tags).Count == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Concat(item.Tags, new[] { \"b\" }).Where(tag => tag != null).Count() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(global::System.Linq.Enumerable.Distinct(item.Tags)) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StaticLinqReceiverSpellingsUseDocumentValues(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a", null, "a" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("!Enumerable.Contains<object>(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.SequenceEqual<object>(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!System.Linq.Enumerable.Contains<object>(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!System.Linq.Enumerable.SequenceEqual<object>(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!global::System.Linq.Enumerable.Contains<object>(item.Tags, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!global::System.Linq.Enumerable.SequenceEqual<object>(item.Tags, new object[] { \"a\", null, \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ExplicitGenericStaticLinqCallsKeepFrameworkBinding(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a", null, "a" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("System.Linq.Enumerable.Contains(item.Tags, \"alpha\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.SequenceEqual(item.Tags, new[] { \"alpha\", \"b\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void QualifiedStaticLinqCallsUseDocumentValuesInReduce(Options options, string expression)
+        {
+            AssertReduceExpression(options, expression);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("Enumerable.Contains(new[] { 1, 2, 3 }, (int)item.Values[0])", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(new[] { 'a', 'b' }, item.Tags[0].ToString()[0])", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(new[] { 1f, 2f, 3f }, (float)item.Values[0])", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -764,6 +1659,10 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.@Contains(new[] { 1, 2, 3 }, (int)item.Values[0])", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(new[] { \"a\", \"b\" }, item.Tags[0])", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(new[] { 'a', 'b' }, 'b', EqualityComparer<char>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new DynamicArray(new[] { 1, 2, 3 }).Contains((int)item.Values[0], EqualityComparer<int>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains((object)new DynamicArray(new[] { 1, 2, 3 }), (object)(int)item.Values[0], (IEqualityComparer)EqualityComparer<int>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new DynamicArray(item.Values).Contains(2L, EqualityComparer<long>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new DynamicArray(item.Values).Contains(2)", SearchEngineMode = RavenSearchEngineMode.All)]
         public void ContainsPreservesClrArrayValues(Options options, string expression)
         {
             using var store = GetDocumentStore(options);
@@ -789,6 +1688,38 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                 var result = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single();
                 Assert.True(result.Found, expression);
             }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("new DynamicArray(item.Values).Contains(2, EqualityComparer<long>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains((object)new DynamicArray(item.Values), (object)2, (IEqualityComparer)EqualityComparer<long>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(item.Tags, 'b', EqualityComparer<char>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TypedContainsComparerRejectsIncompatibleOperandsDuringIndexing(Options options, string expression)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/TypedComparerDomain";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Found = " + expression + " }" }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Values = new[] { 2L }, Tags = new[] { "ab", "b" } });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            IndexingError error = Assert.Single(Indexes.WaitForIndexingErrors(store, new[] { indexName }, errorsShouldExists: true).Single().Errors);
+            Assert.Contains("ArgumentException", error.Error);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("!Enumerable.Contains(item.Tags, 'a', StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.Contains('a', StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(item.Tags, \"a\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerContainsPreservesAuthoredNeedleOrigin(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a" } });
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
@@ -874,6 +1805,79 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("array", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("array", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("array", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("text", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("text", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("text", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("null-element", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("null-element", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("null-element", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("character", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("character", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("character", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceEqualStandardComparersMatchStoredValues(Options options, string view, string comparer)
+        {
+            string first = view switch
+            {
+                "text" => """new object[] { "a" }""",
+                "null-element" => "new object[] { null }",
+                "character" => "new object[] { 'a' }",
+                _ => """new object[] { "a", null }"""
+            };
+            string second = view switch
+            {
+                "array" => "(object[])item.Tags.ToArray()",
+                "stored" => "(IEnumerable<object>)item.Tags",
+                "iterator" => "(IEnumerable<object>)Enumerable.Where((IEnumerable<object>)item.Tags, value => true)",
+                "null-element" => "new object[] { (object)item.Tags[1] }",
+                _ => "new object[] { (object)item.Group }"
+            };
+            string comparerArgument = comparer switch
+            {
+                "omitted" => "",
+                "null" => ", null",
+                "default" => ", EqualityComparer<object>.Default",
+                _ => throw new ArgumentOutOfRangeException(nameof(comparer))
+            };
+            AssertPrimitiveArrayExpression(options, "Enumerable.SequenceEqual(" + first + ", values" + comparerArgument + ")",
+                new PrimitiveArrayItem { Group = "a", Tags = new[] { "a", null } }, lets: "let values = " + second);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("!Enumerable.SequenceEqual(new object[] { \"a\", null }, (object[])item.Tags.ToArray(), EqualityComparer<object>.Create((x, y) => EqualityComparer<object>.Default.Equals(x, y), x => 0))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { \"a\" }, new[] { \"A\" }, StringComparer.OrdinalIgnoreCase)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { 1, 2 }, new[] { 1, 2 }, EqualityComparer<int>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { \"a\", null }, new string[] { \"a\", null }, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.SequenceEqual(new object[] { 'a' }, new object[] { \"a\" }, EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.SequenceEqual(new object[] { 1 }, (object[])item.Values.ToArray(), EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceEqualPreservesExplicitComparerContract(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression,
+                new PrimitiveArrayItem { Tags = new[] { "a", null }, Values = new[] { 1L } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.SequenceEqual(new object[] { \"a\" }, new object[] { \"a\" }, StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new System.Collections.ArrayList { \"a\" }, new object[] { \"a\" }, null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceEqualRejectsInvalidGenericInputs(Options options, string expression)
+        {
+            using var store = GetDocumentStore(options);
+            Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = "PrimitiveArrays/InvalidSequenceComparison",
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Found = " + expression + " }" }
+            })));
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("Enumerable.SequenceEqual(new object[0], new object[0])", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("!Enumerable.SequenceEqual(new object[0], new object[] { null })", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("!Enumerable.SequenceEqual(new object[] { null }, new object[0])", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -916,6 +1920,344 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01T00:00:00", true, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01T00:00:00", true, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000Z", "2024-01-01T00:00:00.0000000Z", true, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000Z", "2024-01-01T00:00:00.0000000Z", true, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("10:30:00", "10:30:00", true, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("10:30:00", "10:30:00", true, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01T00:00:00.0000000", false, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01T00:00:00.0000000", false, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000", "2024-01-01T00:00:00", false, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000", "2024-01-01T00:00:00", false, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000Z", "2024-01-01T00:00:00.0000000+00:00", false, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000Z", "2024-01-01T00:00:00.0000000+00:00", false, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01t00:00:00", false, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", "2024-01-01t00:00:00", true, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerContainsPreservesStoredTemporalText(Options options, string stored, string searched, bool expected, bool instance)
+        {
+            string expression = instance
+                ? $"item.Tags.Contains(\"{searched}\", StringComparer.OrdinalIgnoreCase)"
+                : $"Enumerable.Contains(item.Tags, \"{searched}\", StringComparer.Ordinal)";
+            AssertPrimitiveArrayExpression(options, expected ? expression : "!(" + expression + ")",
+                new PrimitiveArrayItem { Tags = new[] { "b", stored, "a" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("2024-01-01T00:00:00", false, "DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00", true, "DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("2024-01-01T00:00:00.0000000Z", false, "DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("10:30:00", true, "TimeSpan", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerOrderingPreservesStoredTemporalText(Options options, string stored, bool descending, string type)
+        {
+            string expression = descending
+                ? $"item.Tags.OrderByDescending(x => x, StringComparer.Ordinal).Last() is {type}"
+                : $"item.Tags.OrderBy(x => x, StringComparer.Ordinal).First() is {type}";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "b", stored, "a" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("item.Tags.OrderBy(x => x, StringComparer.Ordinal).First().Hour == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.OrderByDescending(x => x, StringComparer.Ordinal).First().Hour == 5", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.OrderBy(x => \"same\", StringComparer.Ordinal).ThenByDescending(x => x, StringComparer.Ordinal).First().Hour == 5", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerOrderingUsesOriginalTemporalText(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem
+            {
+                Tags = new[] { "2024-01-01T05:00:00+05:00", "2024-01-01T01:00:00+00:00" }
+            });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("object-default-ascending", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-default-descending", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("custom-object-contract", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("dynamic-null-last", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("native-generic-thenby-control-fixed-shape", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-text-culture-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-text-ordinal-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-null-last-valid-probe", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("pure-clr-object-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("thenby-descending-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-map-object-comparer", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ObjectOrderingComparersPreserveDynamicKeys(Options options, string scenario)
+        {
+            string body = scenario switch
+            {
+                "object-default-ascending" => "tags.OrderBy(x => x, Comparer<object>.Default).First().ToString()",
+                "object-default-descending" => "tags.OrderByDescending(x => x, Comparer<object>.Default).First().ToString()",
+                "custom-object-contract" => "tags.OrderBy(x => x, Comparer<object>.Create((left, right) => left is string a && right is string b ? StringComparer.OrdinalIgnoreCase.Compare(a, b) : StringComparer.Ordinal.Compare(left.ToString(), right.ToString()))).First().ToString()",
+                "dynamic-null-last" => "tags.OrderBy(x => x, Comparer<dynamic>.Create((left, right) => ReferenceEquals(left, right) ? 0 : left == null ? 1 : right == null ? -1 : StringComparer.Ordinal.Compare(left.ToString(), right.ToString()))).First().ToString()",
+                "native-generic-thenby-control-fixed-shape" => "tags.OrderBy(x => 0, Comparer<object>.Default).ThenBy(x => x, Comparer<object>.Default).First().ToString()",
+                "explicit-text-culture-control" => "tags.OrderBy(x => x.ToString(), Comparer<string>.Default).First().ToString()",
+                "explicit-text-ordinal-control" => "tags.OrderBy(x => x.ToString(), StringComparer.Ordinal).First().ToString()",
+                "object-null-last-valid-probe" => "tags.OrderBy(x => x, Comparer<object>.Create((left, right) => ReferenceEquals(left, right) ? 0 : ReferenceEquals(left, null) ? 1 : ReferenceEquals(right, null) ? -1 : StringComparer.Ordinal.Compare(left.ToString(), right.ToString()))).First().ToString()",
+                "pure-clr-object-control" => "new[] { \"B\", \"a\" }.OrderBy(x => x, Comparer<object>.Default).First()",
+                "thenby-descending-control" => "tags.OrderBy(x => 0, Comparer<object>.Default).ThenByDescending(x => x, Comparer<object>.Default).First().ToString()",
+                "main-map-object-comparer" => "tags.OrderBy(x => x, Comparer<object>.Default).First().ToString()",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            string expected = scenario switch
+            {
+                "object-default-ascending" => "B",
+                "object-default-descending" => "a",
+                "custom-object-contract" => "B",
+                "dynamic-null-last" => "B",
+                "native-generic-thenby-control-fixed-shape" => "B",
+                "explicit-text-culture-control" => "a",
+                "explicit-text-ordinal-control" => "B",
+                "object-null-last-valid-probe" => "",
+                "pure-clr-object-control" => "a",
+                "thenby-descending-control" => "a",
+                "main-map-object-comparer" => "B",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = new Dictionary<string, string>
+            {
+                ["TagHelpers.cs"] = "using System; using System.Collections.Generic; using System.Linq; " +
+                                    "public static class TagHelpers { public static object First(IEnumerable<string> tags) { return " + body + "; } }"
+            };
+            string expression = scenario == "main-map-object-comparer"
+                ? "item.Tags.OrderBy(x => x, Comparer<object>.Default).First().ToString() == \"B\""
+                : "TagHelpers.First(item.Tags) == \"" + expected + "\"";
+            string[] tags = scenario is "dynamic-null-last" or "object-null-last-valid-probe" ? new[] { null, "B" } : new[] { "B", "a" };
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = tags }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Comparer<object>.Default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Comparer<IComparable>.Default", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerAdaptationPreservesObjectComparerSemantics(Options options, string comparer)
+        {
+            AssertPrimitiveArrayExpression(options, "item.Tags.OrderBy(x => x, " + comparer + ").First().Hour == 5", new PrimitiveArrayItem
+            {
+                Tags = new[] { "2024-01-01T05:00:00+05:00", "2024-01-01T01:00:00+00:00" }
+            });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("TextSource.HasValue()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("TextSource.HasOrderedValue()", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparersPreserveDerivedArrayEnumeration(Options options, string expression)
+        {
+            var sources = new Dictionary<string, string>
+            {
+                ["TextSource.cs"] = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using Raven.Server.Documents.Indexes.Static;
+public sealed class TextSource : DynamicArray, IEnumerable<object>
+{
+    public TextSource() : base(new object[] { ""decoy"" }) { }
+    IEnumerator<object> IEnumerable<object>.GetEnumerator()
+    {
+        yield return ""2024-01-01T00:00:00"";
+        yield return ""a"";
+    }
+    IEnumerator IEnumerable.GetEnumerator() => ((IEnumerable<object>)this).GetEnumerator();
+    public static bool HasValue() => new TextSource().Contains(""2024-01-01T00:00:00"", StringComparer.Ordinal);
+    public static bool HasOrderedValue() => new TextSource().OrderBy(x => x.Substring(0), StringComparer.Ordinal).First() is DateTime;
+}"
+            };
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem(), sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("date.ToString()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("date.Year.ToString()", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerOrderingPreservesComputedTemporalKeys(Options options, string key)
+        {
+            var sources = new Dictionary<string, string>
+            {
+                ["DateKeys.cs"] = "using System; using System.Linq; using System.Collections.Generic; " +
+                                  "public static class DateKeys { public static int FirstYear(IEnumerable<DateTime> dates) { " +
+                                  "return ((DateTime)dates.OrderBy(date => " + key + ", StringComparer.Ordinal).First()).Year; } }"
+            };
+            AssertPrimitiveArrayExpression(options, "DateKeys.FirstYear(item.Tags) == 2024",
+                new PrimitiveArrayItem { Tags = new[] { "2025-01-01T00:00:00", "2024-01-01T00:00:00" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerOrderingPreservesOrderedContractInAdditionalSources(Options options, bool descending)
+        {
+            string method = descending ? "OrderByDescending" : "OrderBy";
+            var sources = new Dictionary<string, string>
+            {
+                ["OrderedTags.cs"] = "using System; using System.Linq; using System.Collections.Generic; " +
+                                     "public static class OrderedTags { public static string First(IEnumerable<string> tags) { " +
+                                     "return tags." + method + "(x => x.ToString(), StringComparer.OrdinalIgnoreCase).ThenBy(x => x.ToString(), StringComparer.Ordinal).First().ToString(); } }"
+            };
+            AssertPrimitiveArrayExpression(options, "OrderedTags.First(item.Tags) == \"" + (descending ? "b" : "A") + "\"",
+                new PrimitiveArrayItem { Tags = new[] { "b", "a", "A" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", "a", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", "zz", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", "a", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", "b", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OrderingExtensionsInAdditionalSourcesCanTakeACultureName(Options options, string method, string expected)
+        {
+            string source = method.StartsWith("ThenBy", StringComparison.Ordinal)
+                ? "Enumerable.OrderBy<object, int>(tags, x => x.ToString().Length)"
+                : "tags";
+            var sources = new Dictionary<string, string>
+            {
+                ["TagSorting.cs"] = $$"""
+                    using System;
+                    using System.Collections.Generic;
+                    using System.Globalization;
+                    using System.Linq;
+
+                    public static class TagSorting
+                    {
+                        public static string FirstTag(IEnumerable<object> tags) =>
+                            tags.{{method}}(x => x, "en-US").First().ToString();
+
+                        internal static IOrderedEnumerable<object> {{method}}(this IEnumerable<object> tags, Func<object, object> key, string culture) =>
+                            Enumerable.{{method}}<object, string>({{source}}, x => key(x).ToString(), StringComparer.Create(CultureInfo.GetCultureInfo(culture), false));
+                    }
+                    """
+            };
+
+            AssertPrimitiveArrayExpression(options, $"global::TagSorting.FirstTag(item.Tags) == \"{expected}\"",
+                new PrimitiveArrayItem { Tags = new[] { "zz", "b", "a" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("item.Tags.Contains(\"2024-01-01T00:00:00\", new TextComparison())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.OrderBy(x => x, new TextComparison()).First() is DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparersRecognizeExactCustomContracts(Options options, string expression)
+        {
+            var sources = new Dictionary<string, string>
+            {
+                ["TextComparison.cs"] = @"
+using System;
+using System.Collections;
+using System.Collections.Generic;
+public sealed class TextComparison : IComparer<string>, IComparer, IEqualityComparer<string>, IEqualityComparer
+{
+    int IComparer<string>.Compare(string x, string y) => StringComparer.Ordinal.Compare(x, y);
+    int IComparer.Compare(object x, object y) => StringComparer.Ordinal.Compare(x, y);
+    bool IEqualityComparer<string>.Equals(string x, string y) => StringComparer.Ordinal.Equals(x, y);
+    bool IEqualityComparer.Equals(object x, object y) => StringComparer.Ordinal.Equals(x, y);
+    int IEqualityComparer<string>.GetHashCode(string value) => value == null ? 0 : StringComparer.Ordinal.GetHashCode(value);
+    int IEqualityComparer.GetHashCode(object value) => value == null ? 0 : StringComparer.Ordinal.GetHashCode(value);
+}"
+            };
+            AssertPrimitiveArrayExpression(options, expression,
+                new PrimitiveArrayItem { Tags = new[] { "b", "2024-01-01T00:00:00", "a" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerContainsPreservesMixedNonTemporalValues(Options options, bool numberFirst)
+        {
+            AssertPrimitiveArrayExpression(options,
+                "item.MixedTags.Contains(\"abc\", StringComparer.OrdinalIgnoreCase) && " +
+                "!Enumerable.Contains(item.MixedTags, \"missing\", StringComparer.Ordinal)",
+                new PrimitiveArrayItem { MixedTags = numberFirst ? new object[] { 7, "ABC" } : new object[] { "ABC", 7 } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(false, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(false, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerContainsPreservesMatchesAfterParsedValues(Options options, bool materialized, bool reversed)
+        {
+            string expression = materialized
+                ? "Enumerable.Contains(item.Tags.ToArray(), \"b\", StringComparer.Ordinal)"
+                : "item.Tags.Where(x => true).Contains(\"b\", StringComparer.Ordinal)";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem
+            {
+                Tags = reversed ? new[] { "b", "2024-01-01T00:00:00" } : new[] { "2024-01-01T00:00:00", "b" }
+            });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("!Enumerable.Contains(new object[] { DateTime.MinValue }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { DateTime.MinValue }, \"x\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new object[] { \"b\", DateTime.MinValue }, DateTime.MinValue, (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { DateTimeOffset.MinValue }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { TimeSpan.Zero }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { DateOnly.MinValue }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { TimeOnly.MinValue }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(item.Tags.Select(x => DateTime.MinValue).ToArray(), \"b\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(item.Tags.ToArray(), \"2024-01-01T00:00:00\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[0], DateTime.MinValue, (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(item.Tags.Select(x => 7).ToArray(), \"b\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains((IEnumerable)new object[] { \"x\" }, \"x\", (IEqualityComparer)StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparerContainsComparesMaterializedValuesNatively(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "2024-01-01T00:00:00" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("item.Tags.OrderBy(x => 0).ThenBy(x => x, Comparer<string>.Create((x, y) => x.Length.CompareTo(y.Length))).First() == \"a\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.OrderBy(x => 0).ThenByDescending(x => x, Comparer<string>.Create((x, y) => x.Length.CompareTo(y.Length))).First() == \"bb\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(x => 0).ThenBy(x => x, new ByLength()).First() == \"a\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(x => 0).ThenByDescending(x => x, new ByLength()).First() == \"bb\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void GenericTextComparersOrderThroughSupportedContracts(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "bb", "a" } },
+                new Dictionary<string, string>
+                {
+                    ["ByLength.cs"] = """
+                        using System.Collections.Generic;
+                        internal sealed class ByLength : IComparer<string>
+                        {
+                            int IComparer<string>.Compare(string x, string y) => x.Length.CompareTo(y.Length);
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("tags.Contains(\"2024-01-01T00:00:00\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("tags.OrderBy(x => x, StringComparer.Ordinal).First() is DateTime", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparersPreserveTextThroughAdditionalSourceWrapper(Options options, string expression)
+        {
+            var sources = new Dictionary<string, string>
+            {
+                ["WrappedText.cs"] = "using System; using System.Linq; using System.Collections.Generic; " +
+                                     "public static class WrappedText { public static bool Check(IEnumerable<string> tags) { return " + expression + "; } }"
+            };
+            AssertPrimitiveArrayExpression(options, "WrappedText.Check(item.Tags)",
+                new PrimitiveArrayItem { Tags = new[] { "b", "2024-01-01T00:00:00", "a" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("item.Tags.Where(x => true).Contains(\"2024-01-01T00:00:00\", StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.Contains(item.Tags[0], StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.Where(x => true).OrderBy(x => x, StringComparer.Ordinal).First()", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("item.Tags.OrderBy(x => 0).ThenBy(x => x, StringComparer.Ordinal).First()", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringComparersRejectParsedTemporalOperands(Options options, string expression)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/ParsedTextComparer";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Found = " + expression + " }" }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Tags = new[] { "2024-01-01T00:00:00", "b" } });
+                session.SaveChanges();
+            }
+
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            var errors = Indexes.WaitForIndexingErrors(store, new[] { indexName }, errorsShouldExists: true).Single().Errors;
+            Assert.Contains("original text", Assert.Single(errors).Error);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("Enumerable.Contains(item.Tags, null, StringComparer.Ordinal)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("item.Tags.OrderBy(x => x, StringComparer.Ordinal).First() == null", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("item.Tags.OrderByDescending(x => x, StringComparer.Ordinal).Last() == null", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -926,14 +2268,1710 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a", null, "b" } });
         }
 
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OrderingDistinguishesAuthoredAndGeneratedDelegateCasts(Options options)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/OrderingDelegateOrigins";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps =
+                {
+                    "from item in docs.PrimitiveArrayItems select new { " +
+                    "Authored = new[]{\"b\",\"a\"}.OrderBy((Func<dynamic,dynamic>)(x=>x)).ToArray() is string[], " +
+                    "Generated = new[]{\"b\",\"a\"}.OrderBy(x=>x).ToArray() is string[], " +
+                    "AuthoredChain = new[]{\"b\",\"a\"}.OrderBy((Func<dynamic,dynamic>)(x=>x)).ThenBy(x=>x).ToArray() is string[], " +
+                    "Combined = (new[]{\"b\",\"a\"}.OrderBy((Func<dynamic,dynamic>)(x=>x)).ToArray() is string[] ? 1 : 0) + " +
+                    "(new[]{\"b\",\"a\"}.OrderBy(x=>x).ToArray() is string[] ? 2 : 0) }"
+                },
+                Fields =
+                {
+                    ["Authored"] = new IndexFieldOptions { Storage = FieldStorage.Yes },
+                    ["Generated"] = new IndexFieldOptions { Storage = FieldStorage.Yes },
+                    ["AuthoredChain"] = new IndexFieldOptions { Storage = FieldStorage.Yes },
+                    ["Combined"] = new IndexFieldOptions { Storage = FieldStorage.Yes }
+                }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem());
+                session.SaveChanges();
+            }
+
+            Indexes.WaitForIndexing(store);
+            using (var session = store.OpenSession())
+            {
+                OrderingDelegateOrigins result = session.Advanced.RawQuery<OrderingDelegateOrigins>($"from index '{indexName}' select Authored, Generated, AuthoredChain, Combined").Single();
+                Assert.False(result.Authored);
+                Assert.True(result.Generated);
+                Assert.False(result.AuthoredChain);
+                Assert.Equal(2, result.Combined);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("new[]{3,1,2}.OrderBy(x => { return x; }).ToArray()[0] == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{\"b\",\"a\"}.OrderBy(x => { return x; }, StringComparer.Ordinal).ToArray()[0] == \"a\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{\"b\",\"a\"}.OrderBy(x => x == \"a\" ? null : x).First() == \"a\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => x > 1 ? null : default(object)).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (object)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (dynamic)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (x > 1 ? null : default(object)) as object).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (x > 1 ? null : default(object))!).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => checked((object)(x > 1 ? null : default(object)))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => unchecked((object)(x > 1 ? null : default(object)))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (object)((object)(x > 1 ? null : default(object)))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.First(Enumerable.OrderBy(new[]{3,1}, x => (object)(x > 1 ? null : default(object)))) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => { return (object)(x > 1 ? null : default(object)); }).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{1,3}.OrderByDescending(x => (object)(x > 1 ? null : default(object))).First() == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => 0).ThenBy(x => (object)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{1,3}.OrderBy(x => 0).ThenByDescending(x => (object)(x > 1 ? null : default(object))).First() == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (string)(x > 1 ? null : default(string))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (object)(x > 1 ? null : x)).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (System.Object)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (Object)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (global::System.Object)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (x > 1 ? null : default(object)) as System.Object).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (object?)(x > 1 ? null : default(object))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[]{3,1}.OrderBy(x => (System.String)(x > 1 ? null : default(string))).First() == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void LiteralArrayOrderingKeepsSelectorSemantics(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem());
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("ThenBy", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OrderingAfterForeignPredecessorKeepsItsElementContract(Options options, string method)
+        {
+            AssertPrimitiveArrayExpression(options, "new[]{\"b\",\"a\"}.OrderBy(x=>x)." + method + "(x=>x).First() == \"a\"", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["CustomerOrdering.cs"] = """
+                        namespace Raven.Server.Documents.Indexes.Static.Generated
+                        {
+                            public static class CustomerOrdering
+                            {
+                                internal static System.Linq.IOrderedEnumerable<object> OrderBy(this string[] source, System.Func<object,object> key) =>
+                                    System.Linq.Enumerable.OrderBy(System.Linq.Enumerable.Cast<object>(source), key);
+                            }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ForeignOrderingKeepsReleasedConditionalNullKey(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "new[]{\"b\",\"a\"}.OrderBy(x => true ? null : x).First() == \"a\"", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["CustomerOrdering.cs"] = """
+                        namespace Raven.Server.Documents.Indexes.Static.Generated
+                        {
+                            public static class CustomerOrdering
+                            {
+                                internal static System.Collections.Generic.IEnumerable<T> OrderBy<T>(this System.Collections.Generic.IEnumerable<T> source, System.Func<T,object> selector) =>
+                                    selector(System.Linq.Enumerable.First(source)) is null ? source : System.Linq.Enumerable.Reverse(source);
+                            }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ForeignRangeKeepsItsReferenceElementType(Options options, bool typed)
+        {
+            string selector = typed ? "(Func<string,string>)(x=>x)" : "x=>x";
+            AssertPrimitiveArrayExpression(options, "Enumerable.Count(Enumerable.Range(0,2).Select(" + selector + ")) == 2", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["CustomerEnumerable.cs"] = """
+                        public static class Enumerable
+                        {
+                            internal static string[] Range(int start, int count) => new[]{"a","b"};
+                            internal static int Count(System.Collections.Generic.IEnumerable<object> source) => System.Linq.Enumerable.Count(source);
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(Enumerable.Range(0,3).Select(x=>x)) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<dynamic>)(item.Group ?? Enumerable.Range(0,3).Select(x=>x))) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OwnedRangeKeepsItsSelectionAcrossRewriting(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem());
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ShadowedEnumerableDoesNotDisableOwnedNumericContains(Options options)
+        {
+            AssertPrimitiveArrayExpression(options,
+                "(from Enumerable in new[]{new Bag()} select Enumerable.Count(item.Tags)).First() == 7 && Enumerable.Contains(item.Values,1)",
+                new PrimitiveArrayItem { Tags = new[]{"gate"}, Values = new[]{1L} },
+                new Dictionary<string, string> { ["Bag.cs"] = "public sealed class Bag { internal int Count(object values) => 7; }" });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OwnedOrderingKeepsFollowingCustomerThenBy(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "new[]{\"b\",\"a\"}.OrderBy(x=>x).ThenBy(x=>x).First() == \"b\"", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["CustomerThenBy.cs"] = """
+                        namespace Raven.Server.Documents.Indexes.Static.Generated
+                        {
+                            public static class CustomerOrdering
+                            {
+                                internal static System.Collections.Generic.IEnumerable<T> ThenBy<T>(this System.Linq.IOrderedEnumerable<T> source, System.Func<T,object> selector) =>
+                                    System.Linq.Enumerable.Reverse(source);
+                            }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctKeepsDeclaredCallbackReturnTypeForOverloads(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "Dispatch.Choose(Dispatch.Make(Enumerable.Distinct(item.Tags))) == 1",
+                new PrimitiveArrayItem { Tags = new[] { "gate" } },
+                new Dictionary<string, string>
+                {
+                    ["Dispatch.cs"] = """
+                        using System.Collections.Generic;
+                        public static class Dispatch
+                        {
+                            public class Base { }
+                            public sealed class Derived : Base { }
+                            internal static Base Make(IEnumerable<string> values) => new Derived();
+                            internal static Base Make(IEnumerable<object> values) => new Derived();
+                            internal static int Choose(Base value) => 1;
+                            internal static int Choose(Derived value) => 2;
+                        }
+                        """
+                });
+        }
+
+        private sealed class OrderingDelegateOrigins
+        {
+            public bool Authored { get; set; }
+            public bool Generated { get; set; }
+            public bool AuthoredChain { get; set; }
+            public int Combined { get; set; }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("anonymous-generic-receiver", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("optional-missing-object-observed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("optional-value-type-observed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-obsolete-overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("selected-obsolete-dynamic", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed-generic-source-and-result", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("containing-anonymous-generic-receiver", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-obsolete-overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("named-generic-receiver-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("anonymous-native-int-consumer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("optional-explicit-state-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-obsolete-warning-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-source-object-result-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-object-value-producer-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("latebound-explicit-object-value-producer-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void BoundSequenceConsumersPreserveDeclaredContracts(Options options, string scenario)
+        {
+            (string expression, string source, string[] tags, int expected) = scenario switch
+            {
+                "anonymous-generic-receiver" => ("Enumerable.Count(item.Tags, tag => ReceiverFactory.Create(new { Key = 1 }).Measure(Enumerable.Distinct(item.Tags)) == 2)",
+                    "using System.Collections.Generic; using System.Linq; public static class ReceiverFactory { internal static Receiver<T> Create<T>(T key) => new Receiver<T>(); } public sealed class Receiver<T> { internal int Measure(IEnumerable<object> values) => values.Count(); internal int Measure(IEnumerable<int> values) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "optional-missing-object-observed" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 2)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class Probe { internal static int Use(IEnumerable<object> values, [Optional] object state) => ReferenceEquals(state, Type.Missing) ? values.Count() : -1; internal static int Use(IEnumerable<int> values, [Optional] object state) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "optional-value-type-observed" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class Probe { internal static int Use(IEnumerable<object> values, [Optional] int state) => state == 0 ? values.Count() : -1; internal static int Use(IEnumerable<int> values, [Optional] int state) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "unused-obsolete-overload" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; public static class Probe { internal static int Use(IEnumerable<object> values) => 7; [Obsolete(\"Removed overload\", true)] internal static int Use(int value) => -1; }",
+                    new[] { "gate" }, 1),
+                "selected-obsolete-dynamic" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; public static class Probe { [Obsolete(\"Removed overload\", true)] internal static int Use(IEnumerable<object> values) => 7; internal static int Use(int value) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "mixed-generic-source-and-result" => ("Enumerable.Count(Enumerable.Select<string, object>(Enumerable.Distinct(new string[] { (string)item.Tags[0], (string)item.Tags[1] }), (Func<string, object>)(x => x.Length)))",
+                    "",
+                    new[] { "alpha", "alpha" }, 1),
+                "containing-anonymous-generic-receiver" => ("Enumerable.Count(item.Tags, tag => ReceiverFactory.Create(new {Key=1}).Measure(Enumerable.Distinct(item.Tags)) == 2)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class ReceiverFactory { internal static Outer<T>.Inner Create<T>(T key) => new Outer<T>.Inner(); } public sealed class Outer<T> { public sealed class Inner { internal int Measure(IEnumerable<object> values) => values.Count(); internal int Measure(IEnumerable<int> values) => -1; } }",
+                    new[] { "a", "b" }, 2),
+                "constructor-obsolete-overload" => ("Enumerable.Count(item.Tags, tag => new Bag(Enumerable.Distinct(item.Tags)).Value == 7)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public sealed class Bag { public int Value; internal Bag(IEnumerable<object> values) {Value=7;} internal Bag(IEnumerable<int> values) {Value=-1;} [Obsolete(\"Removed\",true)] internal Bag(int value) {Value=-2;} }",
+                    new[] { "a", "b" }, 2),
+                "named-generic-receiver-control" => ("Enumerable.Count(item.Tags, tag => ReceiverFactory.Create(1).Measure(Enumerable.Distinct(item.Tags)) == 2)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class ReceiverFactory { internal static Receiver<T> Create<T>(T key) => new Receiver<T>(); } public sealed class Receiver<T> { internal int Measure(IEnumerable<object> values) => values.Count(); internal int Measure(IEnumerable<int> values) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "anonymous-native-int-consumer" => ("Enumerable.Count(item.Tags, tag => ReceiverFactory.Create(new {Key=1}).Measure(Enumerable.Distinct(new[] {1,2,2})) == -1)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class ReceiverFactory { internal static Receiver<T> Create<T>(T key) => new Receiver<T>(); } public sealed class Receiver<T> { internal int Measure(IEnumerable<object> values) => values.Count(); internal int Measure(IEnumerable<int> values) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "optional-explicit-state-control" => ("Enumerable.Count(item.Tags, tag => Rules.Use(Enumerable.Distinct(item.Tags), \"provided\") == 2)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class Rules { internal static int Use(IEnumerable<object> values, [Optional] object state) => Equals(state,\"provided\") ? values.Count() : -1; internal static int Use(IEnumerable<int> values, [Optional] object state) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "unused-obsolete-warning-control" => ("Enumerable.Count(item.Tags, tag => Rules.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Linq; using System.Runtime.InteropServices; public static class Rules { internal static int Use(IEnumerable<object> values) => 7; [Obsolete(\"Warning only\")] internal static int Use(int value) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "object-source-object-result-control" => ("Enumerable.Count(Enumerable.Select<object,object>(Enumerable.Distinct(item.Tags), (Func<object,object>)(x=>x)))",
+                    "",
+                    new[] { "a", "b" }, 2),
+                "explicit-object-value-producer-control" => ("Enumerable.Count(Enumerable.Concat<object>(Enumerable.Distinct(new[] {1,2,2}), new object[] {\"a\"}))",
+                    "",
+                    new[] { "a", "b" }, 3),
+                "latebound-explicit-object-value-producer-control" => ("Enumerable.Count(Enumerable.Concat<object>(Enumerable.Distinct(new[] {1,2,2}), item.Tags))",
+                    "",
+                    new[] { "a", "b" }, 4),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = string.IsNullOrEmpty(source) ? null : new Dictionary<string, string> { ["Rules.cs"] = source };
+            Exception exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options,
+                "(" + expression + ") == " + expected, new PrimitiveArrayItem { Tags = tags }, sources));
+            Assert.Null(exception);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("unused-experimental-overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("optional-datetime-metadata", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ordinary-method-attributes", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("writable-default-types", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("negative-nested-enum-constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("negative-namespaced-enum-constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("forwarded-negative-nested-enum-constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("forwarded-negative-namespaced-enum-constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("optional-object-metadata-constant", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("interpolated-handler-method-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void BoundSequenceConsumersPreserveUseSiteMetadata(Options options, string scenario)
+        {
+            (string expression, string source, string[] tags, int expected) = scenario switch
+            {
+                "interpolated-handler-method-control" => (
+                    "Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"}), $\"{int.Parse(\"bad\")}\") == 2)",
+                    SequenceHandlerSources, new[] { "gate" }, 1),
+                "unused-experimental-overload" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System.Collections.Generic; using System.Diagnostics.CodeAnalysis; public static class Probe { internal static int Use(IEnumerable<object> values) => 7; [Experimental(\"RAVEN0001\")] internal static int Use(int value) => -1; }",
+                    new[] { "gate" }, 1),
+                "optional-datetime-metadata" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Runtime.CompilerServices; using System.Runtime.InteropServices; public static class Probe { internal static int Use(IEnumerable<object> values, [Optional, DateTimeConstant(638000000000000000L)] DateTime stamp) => stamp.Ticks == 638000000000000000L ? 7 : -1; internal static int Use(IEnumerable<int> values, [Optional, DateTimeConstant(638000000000000000L)] DateTime stamp) => -1; }",
+                    new[] { "gate" }, 1),
+                "ordinary-method-attributes" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct((dynamic)new[] {1,1,2})) == 2)",
+                    "using System; using System.Linq; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.CompilerServices; using System.Runtime.InteropServices; public static class Probe { [MethodImpl(MethodImplOptions.NoInlining), DebuggerStepThrough] internal static int Use(IEnumerable<object> values) => values.Count(); [MethodImpl(MethodImplOptions.NoInlining), DebuggerStepThrough] internal static int Use(string value) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "writable-default-types" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct((dynamic)new[] {1,1,2})) == 2)",
+                    "using System; using System.Linq; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.CompilerServices; using System.Runtime.InteropServices; public enum Mode { Negative=-1, Positive=1 } public static class Probe { internal static int Use(IEnumerable<object> values, long l = -5, string s = \"a\\\"b\", int? n = 5, Mode m = Mode.Negative, Mode? q = Mode.Positive, char c = '\\0', ulong u = ulong.MaxValue) => l == -5L && s == \"a\\\"b\" && n == 5 && m == Mode.Negative && q == Mode.Positive && c == '\\0' && u == ulong.MaxValue ? values.Count() : -1; internal static int Use(string value, long l = -5, string s = \"a\\\"b\", int? n = 5, Mode m = Mode.Negative, Mode? q = Mode.Positive, char c = '\\0', ulong u = ulong.MaxValue) => -1; }",
+                    new[] { "a", "b" }, 2),
+                "negative-nested-enum-constructor" or "forwarded-negative-nested-enum-constructor" => ("""Enumerable.Count(item.Tags, tag => new Probe(Enumerable.Distinct(new[] { "a", "a", "b" })).Count == 2)""",
+                    """using System.Collections.Generic; using System.Linq; public class Probe { public enum Mode { Negative=-1 } internal Probe(IEnumerable<object> values, Mode mode = Mode.Negative) { Count = mode == Mode.Negative ? values.Count() : -1; } internal Probe(string value, Mode mode = Mode.Negative) { Count = -1; } public int Count { get; } }""", new[] { "a", "b" }, 2),
+                "negative-namespaced-enum-constructor" or "forwarded-negative-namespaced-enum-constructor" => ("""Enumerable.Count(item.Tags, tag => new Customer.Probe(Enumerable.Distinct(new[] { "a", "a", "b" })).Count == 2)""",
+                    """using System.Collections.Generic; using System.Linq; namespace Customer { public enum Mode { Negative=-1 } public class Probe { internal Probe(IEnumerable<object> values, Mode mode = Mode.Negative) { Count = mode == Mode.Negative ? values.Count() : -1; } internal Probe(string value, Mode mode = Mode.Negative) { Count = -1; } public int Count { get; } } }""", new[] { "a", "b" }, 2),
+                "optional-object-metadata-constant" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Linq; using System.Collections.Generic; using System.Diagnostics; using System.Runtime.CompilerServices; using System.Runtime.InteropServices; public static class Probe { internal static int Use(IEnumerable<object> values, [Optional, DefaultParameterValue(5)] object state) => Equals(state,5) ? 7 : -1; internal static int Use(IEnumerable<int> values, [Optional, DefaultParameterValue(5)] object state) => -1; }",
+                    new[] { "gate" }, 1),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            if (scenario.StartsWith("forwarded-negative-", StringComparison.Ordinal))
+                expression = expression.Replace("Enumerable.Distinct(new[]", "Enumerable.Distinct((dynamic)new[]");
+            Dictionary<string, string> sources = new Dictionary<string, string> { ["Probe.cs"] = source };
+            Exception exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options,
+                "(" + expression + ") == " + expected, new PrimitiveArrayItem { Tags = tags }, sources));
+            Assert.Null(exception);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("as-standard-null-last-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-null-last-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-null-first-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-null-first-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-null-middle-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-null-middle-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-full-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-standard-first-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-omitted-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-null-comparer-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-then-standard-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-generic-static-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-standard-full-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-standard-first-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-omitted-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-null-comparer-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-then-standard-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-generic-static-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-then-standard", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("custom-null-last-native", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("custom-native-key-contract", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("pure-clr-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("temporal-null-element-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-missing-explicit-stable", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-omitted-first", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-then-omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("main-group-key", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("blittable-null-property", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("dictionary-null-value", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-generic-static-null-asc", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("as-generic-static-null-desc", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultObjectOrderingPreservesNativeKeysAndNulls(Options options, string scenario)
+        {
+            (string expression, string source, string[] tags, string expected) = scenario switch
+            {
+                "as-standard-null-last-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null }, ""),
+                "as-standard-null-last-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderByDescending(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null }, "B"),
+                "as-standard-null-first-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { null, "B" }, ""),
+                "as-standard-null-first-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderByDescending(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { null, "B" }, "B"),
+                "as-standard-null-middle-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-standard-null-middle-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderByDescending(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                "as-standard-full-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return string.Join(\"|\", tags.OrderBy(x=>x, Comparer<object>.Default).Select(x=>x.ToString())); } }",
+                    new string[] { "B", null, "a" }, "|B|a"),
+                "main-standard-first-asc" => ("item.Tags.OrderBy(x=>x, Comparer<object>.Default).First().ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, ""),
+                "as-omitted-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-null-comparer-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x, (System.Collections.IComparer)null).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-then-standard-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>0, Comparer<object>.Default).ThenBy(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-generic-static-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return DynamicEnumerable.OrderBy<object,object>((IEnumerable<object>)tags,x=>x,Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-standard-full-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return string.Join(\"|\", tags.OrderByDescending(x=>x, Comparer<object>.Default).Select(x=>x.ToString())); } }",
+                    new string[] { "B", null, "a" }, "a|B|"),
+                "main-standard-first-desc" => ("item.Tags.OrderByDescending(x=>x, Comparer<object>.Default).First().ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, "a"),
+                "as-omitted-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderByDescending(x=>x).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                "as-null-comparer-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderByDescending(x=>x, (System.Collections.IComparer)null).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                "as-then-standard-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>0, Comparer<object>.Default).ThenByDescending(x=>x, Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                "as-generic-static-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return DynamicEnumerable.OrderByDescending<object,object>((IEnumerable<object>)tags,x=>x,Comparer<object>.Default).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                "main-then-standard" => ("item.Tags.OrderBy(x=>0,Comparer<object>.Default).ThenBy(x=>x,Comparer<object>.Default).First().ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, ""),
+                "custom-null-last-native" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x,Comparer<dynamic>.Create((x,y)=>ReferenceEquals(x,y)?0:x==null?1:y==null?-1:StringComparer.Ordinal.Compare(x.ToString(),y.ToString()))).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "B"),
+                "custom-native-key-contract" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x,Comparer<object>.Create((x,y)=> x is string a && y is string b ? StringComparer.OrdinalIgnoreCase.Compare(a,b):StringComparer.Ordinal.Compare(x.ToString(),y.ToString()))).First().ToString(); } }",
+                    new string[] { "B", "a" }, "B"),
+                "pure-clr-null-control" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return new object[]{\"B\",null,\"a\"}.OrderBy(x=>x,Comparer<object>.Default).First()==null ? \"null\" : \"changed\"; } }",
+                    new string[] { "B", null, "a" }, "null"),
+                "temporal-null-element-control" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return tags.OrderBy(x=>x,Comparer<object>.Default).Last() is DateTime ? \"date\" : \"changed\"; } }",
+                    new string[] { "2024-01-01T00:00:00.0000000Z", null }, "date"),
+                "stored-missing-explicit-stable" => ("NullKeys.Value(item.Missing,item.Tags[1])",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(object missing, object explicitNull) { return ReferenceEquals(new DynamicArray(new object[]{explicitNull,missing,\"B\"}).OrderBy(x=>x,Comparer<object>.Default).First(),explicitNull) ? \"explicit-first\" : \"changed\"; } }",
+                    new string[] { "B", null }, "explicit-first"),
+                "main-omitted-first" => ("item.Tags.OrderBy(x=>x).First().ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, ""),
+                "main-then-omitted" => ("item.Tags.OrderBy(x=>0).ThenBy(x=>x).First().ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, ""),
+                "main-group-key" => ("item.Tags.GroupBy((Func<dynamic,dynamic>)(x=>x)).OrderBy((Func<IGrouping<dynamic,dynamic>,dynamic>)(g=>g.Key)).First().Key.ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, ""),
+                "blittable-null-property" => ("item.Attributes.OrderBy(x=>x.Value).First().Key.ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, "n"),
+                "dictionary-null-value" => ("item.Attributes.ToDictionary(x=>x.Key,x=>x.Value).OrderBy(x=>x.Value).First().Key.ToString()",
+                    "",
+                    new string[] { "B", null, "a" }, "n"),
+                "as-generic-static-null-asc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return DynamicEnumerable.OrderBy<object,object>((IEnumerable<object>)tags,x=>x,(IComparer<object>)null).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, ""),
+                "as-generic-static-null-desc" => ("NullKeys.Value(item.Tags)",
+                    "using System; using System.Linq; using System.Collections.Generic; using Raven.Server.Documents.Indexes.Static; using Raven.Server.Documents.Indexes.Static.Linq; public static class NullKeys { public static string Value(IEnumerable<string> tags) { return DynamicEnumerable.OrderByDescending<object,object>((IEnumerable<object>)tags,x=>x,(IComparer<object>)null).First().ToString(); } }",
+                    new string[] { "B", null, "a" }, "a"),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            using var store = GetDocumentStore(options);
+            const string indexName = "OrderingInputs/DefaultObjectKeys";
+            IndexDefinition definition = new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.OrderingInputs select new { Found = (" + expression + ") == " + Newtonsoft.Json.JsonConvert.SerializeObject(expected) + " }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            };
+            if (string.IsNullOrEmpty(source) == false)
+                definition.AdditionalSources = new Dictionary<string, string> { ["NullKeys.cs"] = source };
+            store.Maintenance.Send(new PutIndexesOperation(definition));
+            using (var session = store.OpenSession())
+            {
+                Dictionary<string, object> document = new Dictionary<string, object> { ["Tags"] = tags };
+                if (scenario is "blittable-null-property" or "dictionary-null-value")
+                    document["Attributes"] = new Dictionary<string, object> { ["a"] = "B", ["n"] = null };
+                session.Store(document, "ordering-inputs/1");
+                session.Advanced.GetMetadataFor(document)["@collection"] = "OrderingInputs";
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            var errors = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors;
+            Assert.Empty(errors);
+            using (var session = store.OpenSession())
+            {
+                var result = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single();
+                Assert.True(result.Found, scenario);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("omitted-caller-member", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("omitted-caller-file", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("omitted-caller-line", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("omitted-caller-expression", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-caller-member-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("reordered-named-explicit-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("positional-explicit-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-source-explicit-fallback-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("interpolated-handler-argument", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("interpolated-handler-direct-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceConstructorsPreserveImplicitCallerArguments(Options options, string scenario)
+        {
+            (string expression, string source) = scenario switch
+            {
+                "interpolated-handler-argument" or "interpolated-handler-direct-control" => (
+                    "Enumerable.Count(item.Tags, tag => new CallerInfoBox(" +
+                    (scenario == "interpolated-handler-argument" ? "Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})" : "new[] {\"a\",\"b\"}") +
+                    ", $\"{int.Parse(\"bad\")}\").Value == 2)", SequenceHandlerSources),
+                "omitted-caller-member" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})).Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerMemberName] string caller = null) { Value = caller != null ? values.Count() : -1; } public int Value { get; } }"),
+                "omitted-caller-file" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})).Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerFilePath] string file = null) { Value = file != null ? values.Count() : -1; } public int Value { get; } }"),
+                "omitted-caller-line" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})).Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerLineNumber] int line = 0) { Value = line > 0 ? values.Count() : -1; } public int Value { get; } }"),
+                "omitted-caller-expression" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})).Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerArgumentExpression(\"values\")] string expression = null) { Value = expression != null ? values.Count() : -1; } public int Value { get; } }"),
+                "explicit-caller-member-control" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"}), caller:\"provided\").Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerMemberName] string caller = null) { Value = caller == \"provided\" ? values.Count() : -1; } public int Value { get; } }"),
+                "reordered-named-explicit-control" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(caller: \"provided\", values: Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})).Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerMemberName] string caller = null) { Value = caller == \"provided\" ? values.Count() : -1; } public int Value { get; } }"),
+                "positional-explicit-control" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"}), \"provided\").Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerMemberName] string caller = null) { Value = caller == \"provided\" ? values.Count() : -1; } public int Value { get; } }"),
+                "value-source-explicit-fallback-control" => ("Enumerable.Count(item.Tags, tag => new CallerInfoBox(Enumerable.Distinct(new[] {1,1,2}), caller: \"provided\").Value == 2)",
+                    "using System.Collections.Generic; using System.Linq; using System.Runtime.CompilerServices; public sealed class CallerInfoBox { internal CallerInfoBox(IEnumerable<object> values, [CallerMemberName] string caller = null) { Value = caller == \"provided\" ? values.Count() : -1; } public int Value { get; } }"),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = new Dictionary<string, string> { ["CallerInfoBox.cs"] = source };
+            AssertPrimitiveArrayExpression(options, "(" + expression + ") == 3",
+                new PrimitiveArrayItem { Tags = new[] { "a", "a", "b" } }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("caller-text-original-string", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("caller-text-object-contract", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("caller-text-explicit-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("caller-text-no-distinct-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-constructor-callback", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-producer-no-callback", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-producer-with-callback", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-callback-named-reversed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-constructor-producer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-overload-ranking", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-dependent-default-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-object-parameter-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-object-metadata-ranking-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-dynamic-parameter-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-implicit-new", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-indexer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-conditional-indexer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-initializer-indexer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-anonymous-new", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-initializer-distinct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-anonymous-distinct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-indexer-ranking", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-implicit-ranking", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-initializer-authored-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-initializer-no-producer-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-anonymous-no-producer-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-collection-add-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cae-context-reduced-extension-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void BoundSequenceConsumersPreserveCallerArgumentText(Options options, string scenario)
+        {
+            (string call, string source, string expected) = scenario switch
+            {
+                "caller-text-original-string" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<string> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) => expression; }""",
+                    """x => x + 1"""),
+                "caller-text-object-contract" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) => expression; }""",
+                    """x => x + 1"""),
+                "caller-text-explicit-control" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1, expression: "authored")""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) => expression; }""",
+                    """authored"""),
+                "caller-text-no-distinct-control" => (
+                    """Probe.Text(new[] { "a" }, x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) => expression; }""",
+                    """x => x + 1"""),
+                "cae-constructor-callback" => (
+                    """new Probe(Enumerable.Distinct(new[] { "a", "a", "b" }), x => x + 1).Text""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal class Probe { internal Probe(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) { Text=expression; } internal string Text {get;} }""",
+                    """x => x + 1"""),
+                "cae-producer-no-callback" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a", "a", "b" }))""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) => expression; }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-producer-with-callback" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a", "a", "b" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("values")] string expression = null) => expression; }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-callback-named-reversed" => (
+                    """Probe.Text(callback: x => x + 1, values: Enumerable.Distinct(new[] { "a", "a", "b" }))""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string expression = null) => expression; }""",
+                    """x => x + 1"""),
+                "cae-constructor-producer" => (
+                    """new Probe(Enumerable.Distinct(new[] { "a", "a", "b" })).Text""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal class Probe { internal Probe(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) { Text=expression; } internal string Text {get;} }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-overload-ranking" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a", "a", "b" }))""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) => "object:"+expression; internal static string Text(IEnumerable<string> values, string expression) => "string:"+expression; }""",
+                    """object:Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-dependent-default-control" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] string first = null, [CallerArgumentExpression("first")] string second = null) => first + "|" + (second ?? "<null>"); }""",
+                    """x => x + 1|<null>"""),
+                "cae-object-parameter-control" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] object expression = null) => (string)expression; }""",
+                    """x => x + 1"""),
+                "cae-object-metadata-ranking-control" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] object expression = null) => "object:"+(string)expression; internal static string Text(IEnumerable<object> values, Func<int,int> callback, string expression) => "string:"+expression; }""",
+                    """object:x => x + 1"""),
+                "cae-dynamic-parameter-control" => (
+                    """Probe.Text(Enumerable.Distinct(new[] { "a" }), x => x + 1)""",
+                    """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, Func<int,int> callback, [CallerArgumentExpression("callback")] dynamic expression = null) => (string)expression; }""",
+                    """x => x + 1"""),
+                "cae-context-implicit-new" => (
+                    """Probe.Read(new(Enumerable.ToArray(new[] { "a", "a", "b" })))""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal Box(string[] values, [CallerArgumentExpression("values")] string expression = null) { Text = expression; } internal string Text; } internal static class Probe { internal static string Read(Box box) => box.Text; }""",
+                    """Enumerable.ToArray(new[] { "a", "a", "b" })"""),
+                "cae-context-indexer" => (
+                    """Probe.Make()[Enumerable.ToArray(new[] { "a", "a", "b" })]""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[string[] values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """Enumerable.ToArray(new[] { "a", "a", "b" })"""),
+                "cae-context-conditional-indexer" => (
+                    """Probe.Make()?[Enumerable.ToArray(new[] { "a", "a", "b" })]""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[string[] values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """Enumerable.ToArray(new[] { "a", "a", "b" })"""),
+                "cae-context-initializer-indexer" => (
+                    """Probe.Read(new Box { [Enumerable.ToArray(new[] { "a", "a", "b" })] = "ignored" })""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[string[] values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """Enumerable.ToArray(new[] { "a", "a", "b" })"""),
+                "cae-context-anonymous-new" => (
+                    """Probe.Read(new(Enumerable.ToArray(new[] { "a", "a", "b" })), new { Id = "key" })""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box<T> { internal Box(string[] values, [CallerArgumentExpression("values")] string expression = null) { Text = expression; } internal string Text; } internal static class Probe { internal static string Read<T>(Box<T> box, T key) => box.Text; }""",
+                    """Enumerable.ToArray(new[] { "a", "a", "b" })"""),
+                "cae-context-initializer-distinct" => (
+                    """Probe.Read(new Box { [Enumerable.Distinct(new[] { "a", "a", "b" })] = "ignored" })""",
+                    """using System.Collections.Generic; using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-context-anonymous-distinct" => (
+                    """Probe.Read(new(Enumerable.Distinct(new[] { "a", "a", "b" })), new { Id = "key" })""",
+                    """using System.Collections.Generic; using System.Runtime.CompilerServices; internal sealed class Box<T> { internal Box(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) { Text = expression; } internal string Text; } internal static class Probe { internal static string Read<T>(Box<T> box, T key) => box.Text; }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-context-indexer-ranking" => (
+                    """Probe.Make()[Enumerable.Distinct(new[] { "a", "a", "b" })]""",
+                    """using System.Collections.Generic; using System.Runtime.CompilerServices; internal sealed class Box { internal string this[IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null] => "object:" + expression; internal string this[IEnumerable<string> values, string expression] => "string:" + expression; } internal static class Probe { internal static Box Make() => new Box(); }""",
+                    """object:Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-context-implicit-ranking" => (
+                    """Probe.Read(new(Enumerable.Distinct(new[] { "a", "a", "b" })))""",
+                    """using System.Collections.Generic; using System.Runtime.CompilerServices; internal sealed class Box { internal Box(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) { Text = "object:" + expression; } internal Box(IEnumerable<string> values, string expression) { Text = "string:" + expression; } internal string Text; } internal static class Probe { internal static string Read(Box box) => box.Text; }""",
+                    """object:Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                "cae-context-initializer-authored-control" => (
+                    """Probe.Read(new Box { [Enumerable.ToArray(new[] { "a", "a", "b" }), expression: "authored"] = "ignored" })""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[string[] values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """authored"""),
+                "cae-context-initializer-no-producer-control" => (
+                    """Probe.Read(new Box { [new[] { "a", "a", "b" }] = "ignored" })""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box { internal string Text; internal string this[string[] values, [CallerArgumentExpression("values")] string expression = null] { get => expression; set => Text = expression; } } internal static class Probe { internal static Box Make() => new Box(); internal static string Read(Box box) => box.Text; }""",
+                    """new[] { "a", "a", "b" }"""),
+                "cae-context-anonymous-no-producer-control" => (
+                    """Probe.Read(new(new[] { "a", "a", "b" }), new { Id = "key" })""",
+                    """using System.Runtime.CompilerServices; internal sealed class Box<T> { internal Box(string[] values, [CallerArgumentExpression("values")] string expression = null) { Text = expression; } internal string Text; } internal static class Probe { internal static string Read<T>(Box<T> box, T key) => box.Text; }""",
+                    """new[] { "a", "a", "b" }"""),
+                "cae-context-collection-add-control" => (
+                    """Probe.Read(new Box { Enumerable.ToArray(new[] { "a", "a", "b" }) })""",
+                    """using System.Collections; using System.Runtime.CompilerServices; internal sealed class Box : IEnumerable { internal string Text; public void Add(string[] values, [CallerArgumentExpression("values")] string expression = null) { Text = expression; } public IEnumerator GetEnumerator() => new object[0].GetEnumerator(); } internal static class Probe { internal static string Read(Box box) => box.Text ?? "<null>"; }""",
+                    """<null>"""),
+                "cae-context-reduced-extension-control" => (
+                    """Enumerable.Distinct(new[] { "a", "a", "b" }).Text()""",
+                    """using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(this IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) => expression; }""",
+                    """Enumerable.Distinct(new[] { "a", "a", "b" })"""),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            string expectedLiteral = "\"" + expected.Replace("\"", "\\\"") + "\"";
+            AssertPrimitiveArrayExpression(options,
+                "Enumerable.Count(item.Tags, tag => " + call + " == " + expectedLiteral + ") == 3",
+                new PrimitiveArrayItem { Tags = new[] { "a", "a", "b" } },
+                new Dictionary<string, string> { ["Probe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TopLevelSequencePreservesCallerArgumentText(Options options)
+        {
+            AssertPrimitiveArrayExpression(options,
+                """
+                Probe.Text(Enumerable.Distinct(new[] { "a", "a", "b" })) == "(IEnumerable<dynamic>)Enumerable.Distinct(new[] { \"a\", \"a\", \"b\" })"
+                """,
+                new PrimitiveArrayItem { Tags = new[] { "gate" } },
+                new Dictionary<string, string>
+                {
+                    ["Probe.cs"] = """using System; using System.Collections.Generic; using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(IEnumerable<object> values, [CallerArgumentExpression("values")] string expression = null) => expression; }"""
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ObjectDelegateWithoutDistinctPreservesCallerArgumentText(Options options)
+        {
+            AssertPrimitiveArrayExpression(options,
+                """
+                Probe.Text((IEnumerable<object>)Enumerable.Select(item.Tags, (Func<dynamic,dynamic>)(x => x))) == "(IEnumerable<object>)Enumerable.Select(item.Tags, (Func<dynamic, dynamic>)(x => x))"
+                """,
+                new PrimitiveArrayItem { Tags = new[] { "gate" } },
+                new Dictionary<string, string>
+                {
+                    ["Probe.cs"] = """using System.Runtime.CompilerServices; internal static class Probe { internal static string Text(object values, [CallerArgumentExpression("values")] string expression = null) => expression; }"""
+                });
+        }
+
+        private const string SequenceHandlerSources = """
+            using System.Collections.Generic;
+            using System.Linq;
+            using System.Runtime.CompilerServices;
+            [InterpolatedStringHandler]
+            internal struct H
+            {
+                internal H(int literalLength, int formattedCount, IEnumerable<object> values, out bool enabled)
+                {
+                    Count = values.Count();
+                    enabled = false;
+                }
+                internal int Count { get; }
+                internal void AppendLiteral(string value) { }
+                internal void AppendFormatted(int value) { }
+            }
+            internal sealed class CallerInfoBox
+            {
+                internal CallerInfoBox(IEnumerable<object> values, [InterpolatedStringHandlerArgument("values")] H text) { Value = text.Count; }
+                public int Value { get; }
+            }
+            internal static class Probe
+            {
+                internal static int Use(IEnumerable<object> values, [InterpolatedStringHandlerArgument("values")] H text) => text.Count;
+                internal static int Use(IEnumerable<int> values, string text) => -1;
+            }
+            """;
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("unused-experimental-parameter-type", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-warning-obsolete-type-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-experimental-generic-parameter", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-experimental-array-parameter", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("unused-experimental-return-type", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("experimental-method-constraint", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("experimental-owner-constraint", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("warning-type-explicit-fallback-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("nominal-holder-constraint-fallback-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("experimental-inferred-initializer-out", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void BoundSequenceConsumersPreserveDiagnosticTypeContracts(Options options, string scenario)
+        {
+            (string expression, string source) = scenario switch
+            {
+                "unused-experimental-parameter-type" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public sealed class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic static class Probe { internal static int Use(IEnumerable<object> values) => 7; internal static int Use(Legacy value) => -1; }\n#pragma warning restore RAVENTYPE01"),
+                "unused-warning-obsolete-type-control" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Obsolete(\"Old type\", false)] public sealed class Legacy {}\n#pragma warning disable CS0618\npublic static class Probe { internal static int Use(IEnumerable<object> values) => 7; internal static int Use(Legacy value) => -1; }\n#pragma warning restore CS0618"),
+                "unused-experimental-generic-parameter" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic static class Probe { internal static int Use(IEnumerable<object> values) => 7; internal static int Use(IEnumerable<Legacy> values) => -1; }\n#pragma warning restore RAVENTYPE01"),
+                "unused-experimental-array-parameter" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic static class Probe { internal static int Use(IEnumerable<object> values) => 7; internal static int Use(Legacy[] values) => -1; }\n#pragma warning restore RAVENTYPE01"),
+                "unused-experimental-return-type" => ("Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic static class Probe { internal static int Use(IEnumerable<object> values) => 7; internal static Legacy Use(int value) => null; }\n#pragma warning restore RAVENTYPE01"),
+                "experimental-method-constraint" => ("Enumerable.Count(item.Tags, tag => Probe.Use<OldThing>(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic class OldThing : Legacy {} public static class Probe { internal static int Use<T>(IEnumerable<object> values) where T:Legacy => 7; internal static int Use<T>(int value) where T:Legacy => -1; }\n#pragma warning restore RAVENTYPE01"),
+                "experimental-owner-constraint" => ("Enumerable.Count(item.Tags, tag => Probe<OldThing>.Use(Enumerable.Distinct(item.Tags)) == 7)",
+                    "using System; using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic class OldThing : Legacy {} public class Probe<T> where T:Legacy { internal static int Use(IEnumerable<object> values) => 7; internal static int Use(int value) => -1; }\n#pragma warning restore RAVENTYPE01"),
+                "warning-type-explicit-fallback-control" => ("Enumerable.Count(item.Tags, tag => new Probe(Enumerable.Distinct(new[] {1,1,2})).Value == 7)",
+                    "using System; using System.Collections.Generic;\n[Obsolete(\"Old type\", false)] public sealed class Legacy {}\n#pragma warning disable CS0618\npublic sealed class Probe { internal Probe(IEnumerable<object> values) { Value = 7; } internal Probe(Legacy value) { Value = -1; } public int Value {get;} }\n#pragma warning restore CS0618"),
+                "nominal-holder-constraint-fallback-control" => ("Enumerable.Count(item.Tags, tag => new Probe(Enumerable.Distinct(new[] {1,1,2})).Value == 7)",
+                    "using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic class Safe:Legacy {} public class Holder<T> where T:Legacy {} public sealed class Probe { internal Probe(IEnumerable<object> values, Holder<Safe> state=null) { Value=7; } public int Value {get;} }\n#pragma warning restore RAVENTYPE01"),
+                "experimental-inferred-initializer-out" => ("Enumerable.Count(item.Tags, tag => new Probe(Enumerable.Distinct(new[] {\"a\",\"a\",\"b\"})) { Marker=Parser.Try(out var parsed) ? parsed : null }.Value == 7)",
+                    "using System.Collections.Generic; using System.Diagnostics.CodeAnalysis;\n[Experimental(\"RAVENTYPE01\")] public class Legacy {}\n#pragma warning disable RAVENTYPE01\npublic static class Parser { internal static bool Try(out Legacy value) { value=null; return true; } } public sealed class Probe { internal Probe(IEnumerable<object> values) { Value=7; } public int Value {get;} public object Marker {get;set;} }\n#pragma warning restore RAVENTYPE01"),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = new Dictionary<string, string> { ["Probe.cs"] = source };
+            Exception exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options,
+                "(" + expression + ") == 1", new PrimitiveArrayItem { Tags = new[] { "gate" } }, sources));
+            Assert.Null(exception);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("ref-like-carrier", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("nested-out-ownership", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("nested-out-forwarded", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("experimental-callback", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("anonymous-formal", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("initializer-pattern-scope", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ref-like-no-carrier-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("initializer-local-pattern-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void BoundSequenceConsumersPreserveEmissionEligibilityAndScope(Options options, string scenario)
+        {
+            (string map, string source) = scenario switch
+            {
+                "ref-like-carrier" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = (Enumerable.Count(item.Tags, tag => (new Bag(Enumerable.Distinct(new[] { "a", "a" })) { Marker = 1 }).Value == 1)) == 1 }
+                    """,
+                    """
+                    using System; using System.Collections.Generic; using System.Linq;
+                    public sealed class Bag { internal Bag(IEnumerable<object> values) { Value = values.Count(); } internal Bag(ReadOnlySpan<char> text) { Value = text.Length; } public int Value { get; } public int Marker { get; set; } }
+                    """),
+                "nested-out-ownership" or "nested-out-forwarded" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = (Enumerable.Count(item.Tags, tag => (new Holder(Enumerable.Distinct(new[] { "a", "a" })) { Child = new Holder(Enumerable.Distinct(new[] { "b", "b" })) { X = int.TryParse("7", out var parsed) ? parsed : 0 } }).Child.X == 7)) == 1 }
+                    """,
+                    """
+                    using System.Collections.Generic;
+                    public sealed class Holder { internal Holder(IEnumerable<object> values) { } public Holder Child { get; set; } public int X { get; set; } }
+                    """),
+                "experimental-callback" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = (Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(new[] { "a", "a" }), value => true) == 1)) == 1 }
+                    """,
+                    """
+                    using System.Collections.Generic; using System.Linq; using System.Diagnostics.CodeAnalysis;
+                    [Experimental("REVIEWCALL01")] internal delegate bool Gate(object value);
+                    #pragma warning disable REVIEWCALL01
+                    public static class Probe { internal static int Use(IEnumerable<object> values, Gate check) { return values.Count(value => check(value)); } }
+                    #pragma warning restore REVIEWCALL01
+                    """),
+                "anonymous-formal" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = (Enumerable.Count(item.Tags, tag => Probe.Use(Enumerable.Distinct(new[] { new { A = 1 }, new { A = 1 } }), n => n > 0) == 1)) == 1 }
+                    """,
+                    """
+                    using System; using System.Collections.Generic; using System.Linq;
+                    public static class Probe { internal static int Use<T>(IEnumerable<T> values, Func<int,bool> gate) => gate(1) ? values.Count() : 0; }
+                    """),
+                "initializer-pattern-scope" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = Enumerable.Count(item.Tags, tag => { var h = new Holder(Enumerable.Distinct(item.Tags)) { X = item.Amount is var amount ? 1 : 0 }; return h.X == 1 && amount == 1; }) == 1 }
+                    """,
+                    """
+                    using System.Collections.Generic; public class Holder { internal Holder(IEnumerable<object> values) {} public int X { get; set; } }
+                    """),
+                "ref-like-no-carrier-control" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = (Enumerable.Count(item.Tags, tag => (new Bag(Enumerable.Distinct(new[] { "a", "a" }))).Value == 1)) == 1 }
+                    """,
+                    """
+                    using System; using System.Collections.Generic; using System.Linq;
+                    public sealed class Bag { internal Bag(IEnumerable<object> values) { Value = values.Count(); } internal Bag(ReadOnlySpan<char> text) { Value = text.Length; } public int Value { get; } public int Marker { get; set; } }
+                    """),
+                "initializer-local-pattern-control" => (
+                    """
+                    from item in docs.OpaqueConsumerItems select new { Found = Enumerable.Count(item.Tags, tag => { var h = new Holder(Enumerable.Distinct(item.Tags)) { X = item.Amount is var amount ? (int)amount : 0 }; return h.X == 1; }) == 1 }
+                    """,
+                    """
+                    using System.Collections.Generic; public class Holder { internal Holder(IEnumerable<object> values) {} public int X { get; set; } }
+                    """),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            if (scenario == "nested-out-forwarded")
+                map = map.Replace("Enumerable.Distinct(new[] { \"a\", \"a\" })", "Enumerable.Distinct(item.Tags)")
+                    .Replace("Enumerable.Distinct(new[] { \"b\", \"b\" })", "Enumerable.Distinct(item.Tags)");
+            using var store = GetDocumentStore(options);
+            const string indexName = "BoundConsumers/EmissionAndScope";
+            Exception creationError = Xunit.Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { map },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } },
+                AdditionalSources = { ["NativeContracts.cs"] = source }
+            })));
+            Assert.True(creationError == null, creationError?.ToString());
+            using (var session = store.OpenSession())
+            {
+                session.Store(new OpaqueConsumerItem { Tags = new[] { "gate" }, Amount = 1 });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            using (var session = store.OpenSession())
+            {
+                ClrContainsResult result = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found")
+                    .WaitForNonStaleResults().Single();
+                Assert.True(result.Found, scenario);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("cast", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("assignment", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("return", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("foreach", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cast", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("assignment", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void AuthoredSequenceConversionsKeepCallerBinding(Options options, string form, bool distinctFromDocument)
+        {
+            string values = distinctFromDocument
+                ? "((string)item.Group == \"labels\" ? (object)TagViews.Create((object)item.Tags) : Enumerable.Distinct(item.Tags, EqualityComparer<object>.Default))"
+                : "((string)item.Group == \"labels\" ? TagViews.Create((object)item.Tags) : Enumerable.Distinct(new object[] { \"fallback\" }))";
+            string predicate = form switch
+            {
+                "cast" => "tag => ((IEnumerable<object>)" + values + ").Count() == 2",
+                "assignment" => "(Func<dynamic, bool>)(tag => { IEnumerable<object> labels = " + values + "; return labels.Count() == 1; })",
+                "return" => "tag => TagViews.Length((Func<IEnumerable<object>>)(() => " + values + ")) == 1",
+                "foreach" => "(Func<dynamic, bool>)(tag => { int count = 0; foreach (var label in " + values + ") count++; return count == 3; })",
+                _ => throw new ArgumentOutOfRangeException(nameof(form))
+            };
+            const string view = """
+                using System;
+                using System.Collections;
+                using System.Collections.Generic;
+                using System.Dynamic;
+                using System.Linq;
+
+                internal static class TagViews
+                {
+                    internal static dynamic Create(object labels) => new TagView((IEnumerable)labels);
+                    internal static int Length(Func<IEnumerable<object>> projection) => projection().Count();
+                }
+
+                internal sealed class TagView : DynamicObject, IEnumerable
+                {
+                    private readonly IEnumerable _labels;
+                    public TagView(IEnumerable labels) => _labels = labels;
+                    public IEnumerator GetEnumerator() => _labels.GetEnumerator();
+
+                    public override bool TryConvert(ConvertBinder binder, out dynamic result)
+                    {
+                        if (binder.Type != typeof(IEnumerable<object>))
+                        {
+                            result = null;
+                            return false;
+                        }
+
+                        var labels = _labels.Cast<object>();
+                        result = binder.Explicit ? labels.Distinct() : labels.Take(1);
+                        return true;
+                    }
+                }
+                """;
+            AssertPrimitiveArrayExpression(options, "Enumerable.Count(item.Tags, " + predicate + ") == 3",
+                new PrimitiveArrayItem { Group = "labels", Tags = new[] { "a", "a", "b" } },
+                new Dictionary<string, string> { ["TagView.cs"] = view });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("combined", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("conversion-only", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("generic", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-argument", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-object-return", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-dynamic-overloads", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CustomerDistinctKeepsDeclaredDynamicConversion(Options options, string scenario)
+        {
+            string expression = scenario == "explicit"
+                ? "((IEnumerable<object>)Raven.Server.Documents.Indexes.Static.Generated.Enumerable.Distinct((object)item.Tags)).Count()"
+                : "Enumerable.Distinct(" + (scenario.StartsWith("document", StringComparison.Ordinal) ? "" : "(object)") + "item.Tags).Count()";
+            string enumeration = scenario switch
+            {
+                "conversion-only" => "",
+                "generic" => "public IEnumerator<object> GetEnumerator() => System.Linq.Enumerable.Cast<object>(_source).GetEnumerator(); System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();",
+                _ => "public System.Collections.IEnumerator GetEnumerator() => _source.GetEnumerator();"
+            };
+            string contract = scenario == "conversion-only" ? "" : scenario == "generic" ? ", IEnumerable<object>" : ", System.Collections.IEnumerable";
+            string source = """
+                using System.Dynamic;
+                using System.Collections;
+                using System.Collections.Generic;
+                namespace Raven.Server.Documents.Indexes.Static.Generated
+                {
+                    internal static class Enumerable
+                    {
+                        internal static dynamic Distinct(object source) => new SequenceView(source);
+                    }
+                    public sealed class SequenceView : DynamicObject /*CONTRACT*/
+                    {
+                        private readonly IEnumerable _source;
+                        public SequenceView(object source) { _source = (IEnumerable)source; }
+                        /*ENUMERATION*/
+                        public override bool TryConvert(ConvertBinder binder, out dynamic result)
+                        {
+                            if (binder.Explicit && binder.Type == typeof(IEnumerable<object>))
+                            {
+                                result = System.Linq.Enumerable.Distinct(System.Linq.Enumerable.Cast<object>(_source));
+                                return true;
+                            }
+                            result = null;
+                            return false;
+                        }
+                    }
+                }
+                """;
+            source = source.Replace("/*CONTRACT*/", contract).Replace("/*ENUMERATION*/", enumeration);
+            if (scenario == "document-object-return")
+                source = source.Replace("static dynamic Distinct(object", "static object Distinct(object");
+            if (scenario is "document-object-return" or "document-dynamic-overloads")
+                source = source.Replace("internal static dynamic Distinct(object source)", "internal static dynamic Distinct(string source) => new string[0]; internal static dynamic Distinct(object source)")
+                    .Replace("internal static object Distinct(object source)", "internal static object Distinct(string source) => new string[0]; internal static object Distinct(object source)");
+            int expected = scenario == "generic" ? 3 : 2;
+            AssertPrimitiveArrayExpression(options, "(" + expression + ") == " + expected,
+                new PrimitiveArrayItem { Tags = new[] { "a", "a", "b" } },
+                new Dictionary<string, string> { ["CustomerDistinct.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("member-extension-precedence", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-customer-extension", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("static-concat-callback", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("concat-ordered-contract", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("explicit-concat-sequence-contract", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ordered-document-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("dynamic-sequence-conversion", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-contains", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-contains-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-contains-default-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("clr-static-callback-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceBoundariesPreserveBindingContracts(Options options, string scenario)
+        {
+            (string expression, string source, string[] tags) = scenario switch
+            {
+                // The new instance member wins after AdditionalSources parameters become DynamicArray.
+                // Naming the customer static method keeps its normalization when that is required.
+                "member-extension-precedence" or "explicit-customer-extension" => (
+                    scenario == "member-extension-precedence"
+                        ? "!ReviewHelpers.MatchRules.HasTag(item.Tags, \"a\")"
+                        : "ReviewHelpers.MatchRules.HasNormalizedTag(item.Tags, \"a\")",
+                    """
+                    using System;
+                    using System.Collections;
+                    using System.Collections.Generic;
+                    namespace ReviewHelpers
+                    {
+                        public static class MatchRules
+                        {
+                            public static bool HasTag(IEnumerable<string> tags, string tag)
+                            {
+                                return tags.Contains(tag, StringComparer.OrdinalIgnoreCase);
+                            }
+                            public static bool HasNormalizedTag(IEnumerable<string> tags, string tag)
+                            {
+                                return NormalizedTags.Contains(tags, tag, StringComparer.OrdinalIgnoreCase);
+                            }
+                        }
+                        internal static class NormalizedTags
+                        {
+                            internal static bool Contains(this IEnumerable<object> source, object value, IEqualityComparer comparer)
+                            {
+                                foreach (object entry in source)
+                                {
+                                    if (comparer.Equals(entry == null ? null : entry.ToString().Trim(), value))
+                                        return true;
+                                }
+                                return false;
+                            }
+                        }
+                    }
+                    """,
+                    new[] { " A " }),
+                "static-concat-callback" => (
+                    """
+                    (Helpers.Project(Enumerable.Concat(new DynamicArray((IEnumerable)item.Tags), new object[] { "b" }), value => Helpers.Pick(value))) == "object"
+                    """,
+                    """
+                    using System;
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    public static class Helpers
+                    {
+                        internal static string Pick(object value) => "object";
+                        internal static string Pick(string value) => "string";
+                        internal static string Project<T>(IEnumerable<T> values, Func<T, string> project)
+                        {
+                            return Enumerable.First(Enumerable.Select(values, project));
+                        }
+                    }
+                    """,
+                    new[] { "z", "a" }),
+                // Concat retains DynamicArray's ordered interface so dynamic LINQ chains keep working.
+                // A cast at a consumer call selects that consumer's IEnumerable<object> overload.
+                "concat-ordered-contract" or "explicit-concat-sequence-contract" or "ordered-document-control" => (
+                    scenario == "concat-ordered-contract"
+                        ? "(Helpers.Kind(Enumerable.Concat(item.Tags, new object[] { \"b\" }))) == \"ordered\""
+                        : scenario == "explicit-concat-sequence-contract"
+                            ? "(Helpers.Kind((IEnumerable<object>)Enumerable.Concat(item.Tags, new object[] { \"b\" }))) == \"enumerable\""
+                            : "(Helpers.Kind(item.Tags)) == \"ordered\"",
+                    """
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    public static class Helpers
+                    {
+                        internal static string Kind(IEnumerable<object> values) => "enumerable";
+                        internal static string Kind(IOrderedEnumerable<object> values) => "ordered";
+                    }
+                    """,
+                    new[] { "z", "a" }),
+                "dynamic-sequence-conversion" => (
+                    """
+                    (Enumerable.Distinct(item.Tags).Count()) == 2
+                    """,
+                    """
+                    using System;
+                    using System.Dynamic;
+                    using System.Collections.Generic;
+                    namespace Raven.Server.Documents.Indexes.Static.Generated
+                    {
+                        public static class Enumerable
+                        {
+                            public static dynamic Distinct(dynamic source) { return new SequenceView(source); }
+                        }
+                        public sealed class SequenceView : DynamicObject
+                        {
+                            private readonly object _values;
+                            public SequenceView(object values) { _values = values; }
+                            public override bool TryConvert(ConvertBinder binder, out dynamic result)
+                            {
+                                if (binder.Explicit && binder.Type == typeof(IEnumerable<object>))
+                                {
+                                    result = System.Linq.Enumerable.Distinct((IEnumerable<object>)_values);
+                                    return true;
+                                }
+                                result = null;
+                                return false;
+                            }
+                        }
+                    }
+                    """,
+                    new[] { "a", "a", "b" }),
+                "object-contains" => (
+                    """
+                    !Enumerable.Contains((object)Enumerable.Concat(new[] { "a" }, item.Missing), 'a')
+                    """,
+                    string.Empty,
+                    new[] { "gate" }),
+                "object-contains-null-control" => (
+                    """
+                    !Enumerable.Contains((object)Enumerable.Concat(new[] { "a" }, item.Missing), 'a', (IEqualityComparer)null)
+                    """,
+                    string.Empty,
+                    new[] { "gate" }),
+                "object-contains-default-control" => (
+                    """
+                    !Enumerable.Contains((object)Enumerable.Concat(new[] { "a" }, item.Missing), 'a', (IEqualityComparer)EqualityComparer<object>.Default)
+                    """,
+                    string.Empty,
+                    new[] { "gate" }),
+                "clr-static-callback-control" => (
+                    """
+                    (Helpers.Project(Enumerable.Concat(new object[] { "z", "a" }, new object[] { "b" }), value => Helpers.Pick(value))) == "object"
+                    """,
+                    """
+                    using System;
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    public static class Helpers
+                    {
+                        internal static string Pick(object value) => "object";
+                        internal static string Pick(string value) => "string";
+                        internal static string Project<T>(IEnumerable<T> values, Func<T, string> project)
+                        {
+                            return Enumerable.First(Enumerable.Select(values, project));
+                        }
+                    }
+                    """,
+                    new[] { "z", "a" }),
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            Dictionary<string, string> sources = string.IsNullOrEmpty(source) ? null : new Dictionary<string, string> { ["CustomerContracts.cs"] = source };
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = tags }, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("literal-initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-no-initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-interface-overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-no-initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-interface-overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-no-extra-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-authored-required-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-ranking-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-ranking-no-extra-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-fallback-object-only-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-fallback-authored-required-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-fallback-all-sets-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("document-base-required-initializer", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-fallback-override-assigned-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("value-fallback-required-field-assigned-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceConstructorsKeepNativeConstructionContracts(Options options, string scenario)
+        {
+            string producer = scenario.StartsWith("document", StringComparison.Ordinal)
+                ? "Enumerable.Distinct(item.Tags)"
+                : scenario.StartsWith("value-fallback", StringComparison.Ordinal)
+                    ? "Enumerable.Distinct((dynamic)new[] { 1, 1 })"
+                    : "Enumerable.Distinct(new[] { \"a\" })";
+            string other = "internal Box(int value) { Name = \"other\"; }";
+            if (scenario.Contains("interface-overload"))
+                other = "internal Box(System.IComparable value) { Name = \"other\"; }";
+            if (scenario.Contains("no-extra") || scenario.Contains("object-only"))
+                other = "";
+            if (scenario.Contains("all-sets"))
+                other = "[SetsRequiredMembers] " + other;
+            string expected = "ok";
+            if (scenario.Contains("ranking"))
+            {
+                other += " [SetsRequiredMembers] internal Box(IEnumerable<string> values) { Name = \"strings\"; }";
+                expected = "strings";
+            }
+
+            string initializer = scenario.Contains("no-initializer") || scenario.Contains("object-only") || scenario.Contains("all-sets")
+                ? ""
+                : scenario.Contains("authored-required") || scenario.Contains("assigned-control") ? " { Marker = 1, Name = \"ok\" }" : " { Marker = 1 }";
+            string construction = "new Box(" + producer + ")" + initializer;
+            string source = """
+                using System.Collections.Generic;
+                using System.Diagnostics.CodeAnalysis;
+                using System.Linq;
+                internal sealed class Box
+                {
+                    public required string Name { get; init; }
+                    public int Marker { get; init; }
+                    [SetsRequiredMembers]
+                    internal Box(IEnumerable<object> values) { Name = values.Count() == 1 ? "ok" : "wrong count"; }
+                    __OTHER__
+                }
+                """.Replace("__OTHER__", other);
+            if (scenario == "document-base-required-initializer")
+                source = source.Replace("public required string Name { get; init; }", "")
+                    .Replace("internal sealed class Box", "internal abstract class BoxBase { public required string Name { get; init; } } internal sealed class Box : BoxBase");
+            if (scenario == "value-fallback-override-assigned-control")
+                source = source.Replace("public required string Name { get; init; }", "public override required string Name { get; init; }")
+                    .Replace("internal sealed class Box", "internal abstract class BoxBase { public virtual required string Name { get; init; } } internal sealed class Box : BoxBase");
+            if (scenario == "value-fallback-required-field-assigned-control")
+                source = source.Replace("public required string Name { get; init; }", "public required string Name;");
+            Exception exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options,
+                "Enumerable.Count(item.Tags, tag => (" + construction + ").Name == \"" + expected + "\") == 1",
+                new PrimitiveArrayItem { Tags = new[] { "gate" } }, new Dictionary<string, string> { ["Box.cs"] = source }));
+            Assert.Null(exception);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("constructor-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("method-overloads-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-value-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-literal-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-strings-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("method-view-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("params-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceFallbacksPassNullSequenceArguments(Options options, string scenario)
+        {
+            string values = scenario == "constructor-strings-control"
+                ? "Enumerable.Distinct((dynamic)new[] { \"a\", \"a\" })"
+                : "Enumerable.Distinct((dynamic)new[] { 1, 1 })";
+            string optional = scenario == "constructor-literal-null-control"
+                ? "default(IEnumerable<object>)"
+                : "item.Group == \"skip\" ? default(IEnumerable<object>) : Enumerable.Distinct(new[] { \"x\" })";
+            string call = scenario switch
+            {
+                "method-overloads-null-control" => "OptionalPick.Use(" + values + ", " + optional + ")",
+                "method-view-null-control" => "OptionalUse.Use(" + values + ", " + optional + ")",
+                "params-null-control" => "new ParamsBox(" + values + ", " + optional + ").Value",
+                _ => "new OptionalBox(" + values + ", " + optional + ").Value"
+            };
+            int count = scenario == "constructor-value-control" ? 2 : 1;
+            AssertPrimitiveArrayExpression(options, "Enumerable.Count(item.Tags, tag => " + call + " == " + count + ") == 1",
+                new PrimitiveArrayItem { Group = scenario == "constructor-value-control" ? "keep" : "skip", Tags = new[] { "gate" } },
+                new Dictionary<string, string>
+                {
+                    ["OptionalSequences.cs"] = """
+                        using System.Collections.Generic;
+                        using System.Linq;
+                        internal sealed class OptionalBox
+                        {
+                            internal OptionalBox(IEnumerable<object> values, IEnumerable<object> optional)
+                            {
+                                Value = OptionalUse.Use(values, optional);
+                            }
+                            public int Value { get; }
+                        }
+                        internal static class OptionalUse
+                        {
+                            internal static int Use(IEnumerable<object> values, IEnumerable<object> optional)
+                            {
+                                return optional == null ? values.Count() : values.Count() + optional.Count();
+                            }
+                        }
+                        internal static class OptionalPick
+                        {
+                            internal static int Use(IEnumerable<object> values, IEnumerable<object> optional)
+                            {
+                                return OptionalUse.Use(values, optional);
+                            }
+                            internal static int Use(string values, string optional) => -1;
+                        }
+                        internal sealed class ParamsBox
+                        {
+                            internal ParamsBox(params IEnumerable<object>[] values)
+                            {
+                                Value = values.Where(sequence => sequence != null).Sum(sequence => sequence.Count());
+                            }
+                            public int Value { get; }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("reduced-start", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("qualified-start-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("extension-count-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor-start-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void RangeSourcesPreserveNestedCallBindings(Options options, string scenario)
+        {
+            const string reduced = "Enumerable.Distinct((IEnumerable<object>)item.Tags).Offset()";
+            string start = scenario switch
+            {
+                "qualified-start-control" => "RangeInputs.Offset(Enumerable.Distinct((IEnumerable<object>)item.Tags))",
+                "constructor-start-control" => "new RangeOffset(Enumerable.Distinct(new[] { \"a\" })).Start",
+                _ => reduced
+            };
+            string range = "Enumerable.Range(" + start + ", 2).Select(x => x)";
+            string count = scenario == "extension-count-control" ? range + ".Count()" : "Enumerable.Count(" + range + ")";
+            string source = """
+                using System.Collections.Generic;
+                using System.Linq;
+                internal static class RangeInputs
+                {
+                    internal static int Offset(this IEnumerable<object> values) { return values.Count(); }
+                }
+                internal sealed class RangeOffset
+                {
+                    internal RangeOffset(IEnumerable<object> values) { Start = values.Count(); }
+                    public int Start { get; }
+                }
+                """;
+            Exception exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options, count + " == 2",
+                new PrimitiveArrayItem { Tags = new[] { "gate" } }, new Dictionary<string, string> { ["RangeInputs.cs"] = source }));
+            Assert.Null(exception);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("stored-date", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-null-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("stored-number", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("literal-date-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("cast-date-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("owned-date-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("public-enumeration", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("typed-enumeration-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("nongeneric-enumeration", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ConcatenatedSequencesPreserveIndexedElements(Options options, string scenario)
+        {
+            const string timestamp = "2024-01-01T00:00:00";
+            string concat = "Enumerable.Concat(item.Tags, new[] { \"" + timestamp + "\" })";
+            string expression = scenario switch
+            {
+                "stored-date" => concat + "[item.Values[0]].Substring(0, 4) == \"2024\"",
+                "stored-null" => "object.ReferenceEquals(Enumerable.Concat(item.Tags, new object[] { default(object) })[item.Values[0]], default(object))",
+                "literal-null-control" => "object.ReferenceEquals(Enumerable.Concat(item.Tags, new object[] { default(object) })[1], default(object))",
+                "stored-number" => "Enumerable.Concat(item.Tags, new object[] { 1 })[item.Values[0]].GetType() == typeof(int)",
+                "literal-date-control" => concat + "[1].Substring(0, 4) == \"2024\"",
+                "cast-date-control" => concat + "[(int)item.Values[0]].Substring(0, 4) == \"2024\"",
+                "owned-date-control" => "item.Tags[item.Values[0]].GetType() == typeof(DateTime)",
+                "public-enumeration" => "CombinedFirstType.Read(Enumerable.Concat(item.Tags, new object[] { \"2024-01-01T00:00:00\" })) == \"String\"",
+                "typed-enumeration-control" => "CombinedFirstType.Read(Enumerable.Concat((IEnumerable<object>)item.Tags, new object[] { \"2024-01-01T00:00:00\" })) == \"String\"",
+                "nongeneric-enumeration" => "Enumerable.ToArray(Enumerable.Concat((IEnumerable)new[] { \"2024-01-01T00:00:00\" }, (IEnumerable)new[] { \"tail\" }))[0].GetType() == typeof(string)",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem
+            {
+                Tags = scenario is "public-enumeration" or "typed-enumeration-control" ? Array.Empty<string>() :
+                    scenario == "owned-date-control" ? new[] { "gate", timestamp } : new[] { "gate" },
+                Values = new[] { 1L }
+            }, new Dictionary<string, string>
+            {
+                ["CombinedFirstType.cs"] = """
+                    using System;
+                    using System.Collections.Generic;
+                    using Raven.Server.Documents.Indexes.Static;
+                    public static class CombinedFirstType
+                    {
+                        public static string Read(object sequence)
+                        {
+                            if (sequence is DynamicArray array)
+                            {
+                                foreach (object value in array)
+                                    return value.GetType().Name;
+                            }
+                            else
+                            {
+                                foreach (object value in (IEnumerable<object>)sequence)
+                                    return value.GetType().Name;
+                            }
+                            return "empty";
+                        }
+                    }
+                    """
+            });
+        }
+
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("ascending", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("descending", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("secondary", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultOrderingDistinguishesClrNullFromDocumentNull(Options options, string scenario)
+        {
+            string key = "row => row.Stored ? (object)row.Value : default(object)";
+            string order = scenario switch
+            {
+                "ascending" => "OrderBy(" + key + ")",
+                "descending" => "OrderByDescending(" + key + ")",
+                "secondary" => "OrderBy(row => 0).ThenBy(" + key + ")",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            object stored = new { Label = "stored", Stored = true, Value = (string)null };
+            object clr = new { Label = "clr", Stored = false, Value = "x" };
+            string expected = scenario == "descending" ? "stored" : "clr";
+            AssertPrimitiveArrayExpression(options,
+                "item.MixedTags." + order + ".First().Label.ToString() == \"" + expected + "\"",
+                new PrimitiveArrayItem { MixedTags = scenario == "descending" ? new[] { clr, stored } : new[] { stored, clr } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("method", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ref-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("extension-sibling", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("extension-control", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CallAdaptersPreserveVariableArgumentsAndReducedExtensionBinding(Options options, string scenario)
+        {
+            string expression;
+            string source;
+            if (scenario.StartsWith("extension", StringComparison.Ordinal))
+            {
+                expression = """Enumerable.Count(Enumerable.Distinct(new object[] { (string)item.Group, "Ada" }).FilterNames("Ada")) == 1""";
+                source = """
+                    using System;
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    namespace ReviewIndexSupport
+                    {
+                        internal static class NameFilters
+                        {
+                            internal static IEnumerable<string> FilterNames(this IEnumerable<object> names, object label) =>
+                                names.OfType<string>().Where(name => object.Equals(name, label));
+                            internal static IEnumerable<string> FilterNames(IEnumerable<object> names, string label) =>
+                                names.OfType<string>().Where(name => name.StartsWith(label + "-", StringComparison.Ordinal));
+                        }
+                    }
+                    """;
+                if (scenario == "extension-control")
+                    source = source.Replace("FilterNames(IEnumerable<object>", "StartsWithNames(IEnumerable<object>");
+            }
+            else
+            {
+                string call = scenario == "constructor" ? "new Probe(in values, () => 1).Matched" :
+                    "Probe.Check(" + (scenario == "ref-control" ? "ref" : "in") + " values, () => 1)";
+                expression = "Enumerable.Count((IEnumerable<object>)item.Tags, tag => { " +
+                    "IEnumerable<string> values = Enumerable.Distinct(new[] { \"a\", \"a\" }); return " + call + "; }) == 1";
+                source = """
+                    using System;
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    internal sealed class Probe
+                    {
+                        internal Probe(in IEnumerable<string> values, Func<int> expected) => Matched = values.Count() == expected();
+                        internal bool Matched { get; }
+                        internal static bool Check(/*REF*/ IEnumerable<string> values, Func<int> expected) => values.Count() == expected();
+                    }
+                    """;
+                source = source.Replace("/*REF*/", scenario == "ref-control" ? "ref" : "in");
+            }
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Group = "Ada", Tags = new[] { "gate" } },
+                new Dictionary<string, string> { ["BindingProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Contains((IEnumerable<object>)values.ToArray(), needle, EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains((IEnumerable<object>)values.ToArray(), needle, (IEqualityComparer<object>)null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(values.ToArray(), needle)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains((IEnumerable<object>)values, needle)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("values.Contains(needle)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(values.ToArray(), needle, (IEqualityComparer)EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new object[] { (object)item.Group }, 'a', (IEqualityComparer)null)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new object[] { (object)item.Group }, 'a', (IEqualityComparer)EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new object[] { (object)item.Group }, (object)'a', EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains(new object[] { \"a\" }, (object)'a', (IEqualityComparer)EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultMembershipMatchesTextAcrossSequenceViews(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression,
+                new PrimitiveArrayItem { Group = "a", Tags = new[] { "a" } },
+                lets: "let values = new DynamicArray(new object[] { (string)item.Tags[0] }) let needle = (object)item.Group");
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("sequence", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sequence", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("contains", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("instance", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("instance", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-text", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-text", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-contains", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-contains", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-instance", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("empty-instance", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("char-value", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("char-value", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("native-string", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("native-string", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("valid-character", 0, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CharacterEqualityDoesNotReplaceLoneSurrogatesDuringIndexing(Options options, string scenario, int position)
+        {
+            string character = "((string)item.Group)[" + position + "]";
+            string expression = scenario switch
+            {
+                "sequence" or "empty-text" => "!Enumerable.SequenceEqual((object[])item.Tags.ToArray(), new object[] { " + character + " })",
+                "contains" or "empty-contains" => "!Enumerable.Contains(item.Tags, " + character + ")",
+                "instance" or "empty-instance" => "!item.Tags.Contains(" + character + ")",
+                "char-value" => "Enumerable.SequenceEqual(new object[] { " + character + " }, new object[] { " + character + " })",
+                "native-string" => "Enumerable.Contains((string)item.Group, " + character + ")",
+                "valid-character" => "Enumerable.SequenceEqual((object[])item.Tags.ToArray(), new object[] { " + character + " })",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            string tag = scenario == "valid-character" ? "A" : scenario.StartsWith("empty-", StringComparison.Ordinal) ? "" : "\uFFFD";
+            AssertPrimitiveArrayExpression(options, expression,
+                new PrimitiveArrayItem { Group = scenario == "valid-character" ? "A" : "\U0001F600", Tags = new[] { tag } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("array", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("array", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("array", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("list", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("list", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("list", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "omitted", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "null", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("iterator", "default", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DefaultMembershipSharesCharacterEqualityAcrossViews(Options options, string view, string comparer)
+        {
+            string source = view switch
+            {
+                "array" => "(object[])item.Tags.ToArray()",
+                "list" => "(IEnumerable<object>)item.Tags.ToList()",
+                "iterator" => "(IEnumerable<object>)Enumerable.Where((IEnumerable<object>)item.Tags, value => true)",
+                _ => throw new ArgumentOutOfRangeException(nameof(view))
+            };
+            string comparerArgument = comparer switch
+            {
+                "omitted" => "",
+                "null" => ", (IEqualityComparer<object>)null",
+                "default" => ", EqualityComparer<object>.Default",
+                _ => throw new ArgumentOutOfRangeException(nameof(comparer))
+            };
+            string membership = "Enumerable.Contains(values, (object)((string)item.Group)[0]" + comparerArgument + ")";
+            foreach (string scenario in new[] { "replacement", "empty", "valid" })
+            {
+                bool expected = scenario == "valid";
+                AssertPrimitiveArrayExpression(options, expected ? membership : "!" + membership,
+                    new PrimitiveArrayItem
+                    {
+                        Group = expected ? "A" : "\U0001F600",
+                        Tags = new[] { expected ? "A" : scenario == "empty" ? "" : "\uFFFD" }
+                    }, lets: "let values = " + source);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void TextComparerContainsBoundsCompressedBufferRetention(Options options, bool compressed)
+        {
+            const string source = """
+                using System;
+                using System.Collections;
+                using System.Collections.Generic;
+                using Raven.Server.Documents.Indexes.Static;
+                using Sparrow.Json;
+                internal static class TextMemoryProbe
+                {
+                    internal static long RetainedBytes(DynamicBlittableJson item, bool requireCompressed)
+                    {
+                        BlittableJsonReaderArray rawTags;
+                        if (!item.BlittableJson.TryGet("Tags", out rawTags))
+                            throw new InvalidOperationException("The document has no tags.");
+                        if ((rawTags[0] is LazyCompressedStringValue) != requireCompressed)
+                            throw new InvalidOperationException("The stored tag has the wrong compression state.");
+                        DynamicArray tags = (DynamicArray)((dynamic)item).Tags;
+                        IEnumerable<object> needles = (IEnumerable<object>)((dynamic)item).MixedTags;
+                        JsonOperationContext context = CurrentIndexingScope.Current.QueryContext.Documents;
+                        long before = context.UsedMemory;
+                        int matches = 0;
+                        foreach (object needle in needles)
+                        {
+                            if (tags.Contains((string)(dynamic)needle, (IEqualityComparer)StringComparer.Ordinal))
+                                matches++;
+                        }
+                        if (matches != 0)
+                            throw new InvalidOperationException("An absent needle matched the stored tag.");
+                        return context.UsedMemory - before;
+                    }
+                }
+                """;
+            AssertPrimitiveArrayExpression(options,
+                "TextMemoryProbe.RetainedBytes(item, " + (compressed ? "true" : "false") + ") < 1048576",
+                new PrimitiveArrayItem
+                {
+                    Tags = new[] { compressed ? new string('x', 65536) : "short" },
+                    MixedTags = Enumerable.Repeat<object>("absent", 512).ToArray()
+                }, new Dictionary<string, string> { ["TextMemoryProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("out-discard", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("out-var", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ref", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("in", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("implicit-in", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void CallerExpressionsPreservePartiallyConvertibleArguments(Options options, string scenario)
+        {
+            const string expected = """Enumerable.ToArray(new[] { "a" })""";
+            string address = scenario switch
+            {
+                "out-discard" => "out _",
+                "out-var" => "out var count",
+                "ref" => "ref (new[] { 1 })[0]",
+                "in" => "in (new[] { 1 })[0]",
+                "implicit-in" => "(new[] { 1 })[0]",
+                _ => throw new ArgumentOutOfRangeException(nameof(scenario))
+            };
+            string modifier = scenario.StartsWith("out", StringComparison.Ordinal) ? "out" :
+                scenario == "ref" ? "ref" : "in";
+            string call = """Probe.Text(Enumerable.ToArray(new[] { "a" }), """ + address + ")";
+            if (scenario == "out-var")
+                call += """ + (count == 1 ? "" : "wrong-count")""";
+            string source = """
+                using System.Collections.Generic;
+                using System.Runtime.CompilerServices;
+                internal static class Probe
+                {
+                    internal static string Text(IEnumerable<string> values, /*MODIFIER*/ int count,
+                        [CallerArgumentExpression("values")] string expression = null)
+                    {
+                        /*SET_COUNT*/
+                        return expression;
+                    }
+                    internal static string Text(string[] values, /*MODIFIER*/ int count, string expression)
+                    {
+                        /*SET_COUNT*/
+                        return "wrong-overload";
+                    }
+                }
+                """;
+            source = source.Replace("/*MODIFIER*/", modifier)
+                .Replace("/*SET_COUNT*/", modifier is "out" or "ref" ? "count = 1;" : "");
+            AssertPrimitiveArrayExpression(options, "(" + call + ") == " + Newtonsoft.Json.JsonConvert.SerializeObject(expected),
+                new PrimitiveArrayItem(), new Dictionary<string, string> { ["CallerExpressionProbe.cs"] = source });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("OrderBy", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderBy", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OrderByDescending", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenBy", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ThenByDescending", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ArrayOrderingPreservesCustomerIndexedSelectors(Options options, string method, bool explicitDelegate)
+        {
+            const string source = """
+                namespace Raven.Server.Documents.Indexes.Static.Generated
+                {
+                    internal delegate object IndexedKey(object value, int index);
+                    internal static class CustomerOrdering
+                    {
+                        internal static string OrderBy(this string[] values, System.Func<object, int, object> key) => "func";
+                        internal static string OrderBy(this string[] values, IndexedKey key) => "delegate";
+                        internal static string OrderByDescending(this string[] values, System.Func<object, int, object> key) => "func";
+                        internal static string OrderByDescending(this string[] values, IndexedKey key) => "delegate";
+                        internal static string ThenBy(this string[] values, System.Func<object, int, object> key) => "func";
+                        internal static string ThenBy(this string[] values, IndexedKey key) => "delegate";
+                        internal static string ThenByDescending(this string[] values, System.Func<object, int, object> key) => "func";
+                        internal static string ThenByDescending(this string[] values, IndexedKey key) => "delegate";
+                    }
+                }
+                """;
+            string selector = explicitDelegate
+                ? """(System.Func<object, int, object>)((value, index) => "key")"""
+                : """(value, index) => "key" """;
+            AssertPrimitiveArrayExpression(options, """new[] { "a" }.""" + method + "(" + selector + """).ToString() == "func" """,
+                new PrimitiveArrayItem(), new Dictionary<string, string> { ["CustomerOrdering.cs"] = source });
+        }
+
         private void AssertPrimitiveArrayExpression(Options options, string expression, PrimitiveArrayItem item, Dictionary<string, string> additionalSources = null, string lets = null)
+        {
+            string map = "from item in docs.PrimitiveArrayItems " + (string.IsNullOrEmpty(lets) ? "" : lets + " ") + "select new { Found = " + expression + " }";
+            AssertPrimitiveArrayMap(options, map, item, additionalSources);
+        }
+
+        private void AssertPrimitiveArrayMap(Options options, string map, PrimitiveArrayItem item, Dictionary<string, string> additionalSources)
         {
             using var store = GetDocumentStore(options);
             const string indexName = "PrimitiveArrays/Expression";
             var definition = new IndexDefinition
             {
                 Name = indexName,
-                Maps = { "from item in docs.PrimitiveArrayItems " + (string.IsNullOrEmpty(lets) ? "" : lets + " ") + "select new { Found = " + expression + " }" },
+                Maps = { map },
                 Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
             };
             if (additionalSources != null)
@@ -947,11 +3985,11 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
 
             Indexes.WaitForIndexing(store, allowErrors: true);
             var errors = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors;
-            Assert.False(errors.Any(), expression + Environment.NewLine + string.Join(Environment.NewLine, errors.Select(x => x.Error)));
+            Assert.False(errors.Any(), map + Environment.NewLine + string.Join(Environment.NewLine, errors.Select(x => x.Error)));
             using (var session = store.OpenSession())
             {
                 var result = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single();
-                Assert.True(result.Found, expression);
+                Assert.True(result.Found, map);
             }
         }
 
@@ -1137,6 +4175,81 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"a\", \"a\" }).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"a\", \"a\" }).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"a\", \"A\" }, StringComparer.OrdinalIgnoreCase).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"a\", \"A\" }, StringComparer.OrdinalIgnoreCase).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new object[] { 1L, 1L, 2L }, EqualityComparer<object>.Default).Count()) == 2", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new object[] { 1L, 1L, 2L }, EqualityComparer<object>.Default).Count()) == 2", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.Distinct(new[] { 1, 1, 2 })).Sum()) == 3", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.Distinct(new[] { 1, 1, 2 })).Sum()) == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Run(() => Enumerable.Distinct(ExpressionProbe.ThrowingValues, ExpressionProbe.Comparer).Count()) == \"source:InvalidOperationException\"", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Run(() => Enumerable.Distinct(ExpressionProbe.ThrowingValues, ExpressionProbe.Comparer).Count()) == \"source:InvalidOperationException\"", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.ToList(new[] { \"a\", \"a\" })).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.ToList(new[] { \"a\", \"a\" })).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.ToArray(new[] { \"a\", \"a\" })).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.ToArray(new[] { \"a\", \"a\" })).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.Concat(new[] { \"a\" }, new[] { \"a\" })).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(Enumerable.Concat(new[] { \"a\" }, new[] { \"a\" })).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"bb\", \"a\" }.OrderBy(value => value)).Count()) == 2", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { \"bb\", \"a\" }.OrderBy(value => value)).Count()) == 2", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { new { Category = \"a\" }, new { Category = \"a\" } }).Count()) == 1", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExpressionProbe.Evaluate(() => Enumerable.Distinct(new[] { new { Category = \"a\" }, new { Category = \"a\" } }).Count()) == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctGeneratedCallsRemainExpressionTreeCompatible(Options options, string expression, bool expressionTree)
+        {
+            if (expressionTree == false)
+                expression = expression.Replace("ExpressionProbe.Evaluate(", "ExpressionProbe.EvaluateFunc(")
+                    .Replace("ExpressionProbe.Run(", "ExpressionProbe.RunFunc(");
+            AssertPrimitiveArrayExpression(options, "Enumerable.Count((IEnumerable<object>)item.Tags, tag => " + expression + ") == 2",
+                new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
+                new Dictionary<string, string> { ["ExpressionProbe.cs"] = ExpressionProbeSources });
+        }
+
+        private const string ExpressionProbeSources = """
+            using System;
+            using System.Collections.Generic;
+            using System.Linq.Expressions;
+            internal static class ExpressionProbe
+            {
+                private static string _trace;
+                internal static int Evaluate(Expression<Func<int>> value) => value.Compile()();
+                internal static int EvaluateFunc(Func<int> value) => value();
+                internal static string[] ThrowingValues
+                {
+                    get { _trace += "source"; throw new InvalidOperationException("source"); }
+                }
+                internal static IEqualityComparer<string> Comparer
+                {
+                    get { _trace += "comparer"; return StringComparer.Ordinal; }
+                }
+                internal static string Run(Expression<Func<int>> value) => RunFunc(value.Compile());
+                internal static string RunFunc(Func<int> value)
+                {
+                    _trace = "";
+                    try { return _trace + ":" + value(); }
+                    catch (Exception e) { return _trace + ":" + e.GetType().Name; }
+                }
+            }
+            """;
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => value).First().Length", 1, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => value).First().Length", 1, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderByDescending(value => value).First().Length", 2, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderByDescending(value => value).First().Length", 2, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => 0).ThenBy(value => value).First().Length", 1, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => 0).ThenBy(value => value).First().Length", 1, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => 0).ThenByDescending(value => value).First().Length", 2, true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new[] { \"bb\", \"a\" }.OrderBy(value => 0).ThenByDescending(value => value).First().Length", 2, false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void GeneratedOrderingCallsRemainExpressionTreeCompatible(Options options, string expression, int expected, bool expressionTree)
+        {
+            string evaluate = expressionTree ? "ExpressionProbe.Evaluate" : "ExpressionProbe.EvaluateFunc";
+            AssertPrimitiveArrayExpression(options, "Enumerable.Count((IEnumerable<object>)item.Tags, tag => " + evaluate + "(() => " + expression + ") == " + expected + ") == 2",
+                new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
+                new Dictionary<string, string> { ["ExpressionProbe.cs"] = ExpressionProbeSources });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
         // Static calls keep the written argument order, also when the Range source is chosen.
         [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.Select(selector: ArgumentProbe.Selector, source: Enumerable.Range(ArgumentProbe.Start, 2)).Count()) == \"selector,start:2\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.SelectMany(selector: ArgumentProbe.ManySelector, source: Enumerable.Range(ArgumentProbe.Start, 2)).Count()) == \"selector,start:2\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -1148,6 +4261,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.Distinct(comparer: ArgumentProbe.ThrowingComparer, source: ArgumentProbe.Values).Count()) == \"comparer:InvalidOperationException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.Distinct(source: ArgumentProbe.ThrowingValues, comparer: ArgumentProbe.Comparer).Count()) == \"source:InvalidOperationException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.Distinct(comparer: ArgumentProbe.Comparer, source: (dynamic)ArgumentProbe.Values).Count()) == \"comparer,source:2\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => ArgumentProbe.Run(() => Enumerable.Distinct(ArgumentProbe.Values, comparer: ArgumentProbe.Comparer).Count()) == \"source,comparer:2\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void CallsInsideRewrittenCallsEvaluateArgumentsInWrittenOrder(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
@@ -1171,6 +4285,9 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => ErrorProbe.ExceptionType((Func<bool>)(() => Enumerable.Count(Enumerable.Where(ExplicitSequence.Create(), (Func<dynamic, bool>)(x => true))) == 0)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ErrorProbe.ExceptionType((Func<bool>)(() => Enumerable.Count(Enumerable.Where((dynamic)null, (Func<dynamic, bool>)(x => true))) == 0)) == \"ArgumentNullException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => CountProbe.Reset() && Enumerable.Count(Enumerable.Where(CountProbe.Next(), (Func<dynamic, bool>)(x => true))) == 3 && CountProbe.Calls == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => ErrorProbe.ExceptionType((Func<bool>)(() => Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, StringComparer.OrdinalIgnoreCase)) >= 0)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => ErrorProbe.ExceptionType((Func<bool>)(() => Enumerable.Count(Enumerable.Union((dynamic)item.Tags, new[] { \"a\" }, StringComparer.OrdinalIgnoreCase)) >= 0)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => ErrorProbe.ExceptionType((Func<bool>)(() => Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, StringComparer.OrdinalIgnoreCase).Count() >= 0)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void ValuesInsideRewrittenCallsServeTypedAndObjectDelegates(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
@@ -1265,6 +4382,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Distinct(comparer: EqualityComparer<int>.Default, source: new[] { 1, 1, 2 }).Sum() == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Distinct(new[] { \"a\", \"A\" }, StringComparer.OrdinalIgnoreCase).Count() == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         // Stored values keep the object view, including characters of a stored string.
+        [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Count<object>((IEnumerable<object>)Enumerable.Distinct((string)tag)) == 4) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Count(Enumerable.Distinct(tag)) == 4) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Contains(Enumerable.Distinct(item.Tags).Select(Convert.ToString), \"alpha\")) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Distinct(item.Tags).Select(x => x).Count() == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -1335,8 +4453,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => ((Func<int>)(() => { var values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }); return Enumerable.Sum(values); }))() == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ((Func<int>)(() => { object values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }); return Enumerable.Sum((IEnumerable<int>)values); }))() == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => ((Func<int>)(() => { object values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }); return ((IEnumerable<object>)values).Count(); }))() == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
-        // A local that is also read as objects keeps the object result for all its references, also for a type test.
-        [RavenData("Enumerable.Count(item.Tags, tag => ((Func<bool>)(() => { var values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }); return values is IEnumerable<object> && values.Count() == 2; }))()) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        // A type test observes the native sequence; it does not request an object view.
+        [RavenData("Enumerable.Count(item.Tags, tag => ((Func<bool>)(() => { var values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }); return values is IEnumerable<object> && values.Count() == 2; }))()) == 0", SearchEngineMode = RavenSearchEngineMode.All)]
         // The overload is chosen at runtime by the element type of the source, as the call written in the index did,
         // also when an overload taking objects binds at compile time.
         [RavenData("Enumerable.Count(item.Tags, tag => Overloads.Pick(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -1452,7 +4570,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
-        // The element type of the source selects the overload, as the call written in the index did, and a source that fits
+        // The element type of the source selects a matching typed overload; otherwise the object facade is used. A source that fits
         // incomparable overloads fails as ambiguous (see DistinctConsumerOfIncomparableTypedOverloadsFailsAsAmbiguous).
         [RavenData("Enumerable.Count(item.Tags, tag => AmbiguousConsumers.Pick(Enumerable.Distinct((dynamic)new[] { new LeftOnly() })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => AmbiguousConsumers.Pick(Enumerable.Distinct((dynamic)new[] { new RightOnly() })) == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
@@ -1499,6 +4617,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => NullableTupleConsumers.Pick(Enumerable.Distinct((dynamic)new[] { new Both() }), (1L, (long)\"ab\".Length)) == 3) == 2", "NullableTupleConsumers.Pick", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => HandlerTrace.Run(() => FacadeConsumers.Pick(Enumerable.Distinct((dynamic)new[] { new Both() }), $\"{HandlerTrace.Step(1)}\")) == \"handler,step,consumer3\") == 2", "FacadeConsumers.Pick", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => HandlerTrace.Run(() => FacadeConsumers.Pick(Enumerable.Distinct((dynamic)new TracedSource<Both>()), $\"{HandlerTrace.Step(1)}\")) == \"source,handler,step,consumer3\") == 2", "FacadeConsumers.Pick", SearchEngineMode = RavenSearchEngineMode.All)]
+        // Each mirrored overload is better at one position when both results contain objects.
+        [RavenData("Enumerable.Count(item.Tags, tag => MirroredConsumers.Pick(Enumerable.Distinct((dynamic)new object[] { \"a\" }), Enumerable.Distinct((dynamic)new object[] { \"b\" })) == 1) == 2", "MirroredConsumers.Pick", SearchEngineMode = RavenSearchEngineMode.All)]
         public void DistinctConsumerOfIncomparableTypedOverloadsFailsAsAmbiguous(Options options, string expression, string member)
         {
             AssertIndexingFailsAsAmbiguous(options, expression, member, inReduce: false);
@@ -1551,7 +4671,19 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             Indexes.WaitForIndexingErrors(store, new[] { indexName }, errorsShouldExists: true);
             var errors = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors;
             var error = Assert.Single(errors).Error;
-            Assert.Contains("RuntimeBinderException: The call is ambiguous between the following methods or properties: '" + member + "(", error);
+            string message = error.Split('\r', '\n')[0];
+            Assert.Contains("RuntimeBinderException: The call is ambiguous between the following methods or properties: '", message);
+            if (member == "AmbiguousHolder.AmbiguousHolder")
+            {
+                // Constructors may use a generated factory; both candidates must be the same owner's native ILeft/IRight pair.
+                Assert.Matches(new System.Text.RegularExpressions.Regex(
+                    @"properties: '(?<p>(?:__RavenBoundSite\d+_*\.)?)AmbiguousHolder\.(?<n>AmbiguousHolder|__Create_*)\((?<a>System\.Collections\.Generic\.IEnumerable<I(?:Left|Right)>)\)'" +
+                    @" and '\k<p>AmbiguousHolder\.\k<n>\((?!\k<a>\))System\.Collections\.Generic\.IEnumerable<I(?:Left|Right)>\)'$"), message);
+                return;
+            }
+            // Forwarding may add a generated namespace; both candidates must still name the authored member.
+            Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(message,
+                "'(?:__RavenBoundSite\\d+_*\\.)?" + System.Text.RegularExpressions.Regex.Escape(member) + "\\(").Count);
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
@@ -1560,7 +4692,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => DelegateConsumers.Pick(Enumerable.Distinct((dynamic)DelegateConsumers.LeftOnlyValues())) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => DelegateConsumers.Pick(Enumerable.Distinct((dynamic)DelegateConsumers.RightOnlyValues())) == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => DelegateConsumers.Pick((IEnumerable<object>)System.Linq.Enumerable.Distinct((dynamic)DelegateConsumers.BothValues())) == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
-        // The framework Distinct keeps the dynamic call, which fails as ambiguous.
+        // Namespace qualification keeps the same dynamic ambiguity.
         [RavenData("Enumerable.Count(item.Tags, tag => BaseProbe.ExceptionType((Func<bool>)(() => DelegateConsumers.Pick(System.Linq.Enumerable.Distinct((dynamic)DelegateConsumers.BothValues())) == 3)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void DistinctConsumerOverloadsOfIncomparableDelegateSequences(Options options, string expression)
         {
@@ -1771,6 +4903,15 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => BaseProbe.ExceptionType((Func<bool>)(() => CrossConsumers.Pick((dynamic)new[] { new LeftOnly() }, (dynamic)new[] { new LeftOnly() }) == 3)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => BaseProbe.ExceptionType((Func<bool>)(() => EqualConsumers.Pick((dynamic)new[] { new Both() }, (dynamic)1) == 3)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => CrossConsumers.Pick((IEnumerable<object>)new[] { new LeftOnly() }, (IEnumerable<object>)new[] { new LeftOnly() }) == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        // Mirrored overloads keep the native choice when each takes objects at a different position.
+        [RavenData("Enumerable.Count(item.Tags, tag => MirroredConsumers.Pick(Enumerable.Distinct((dynamic)new object[] { \"a\" }), Enumerable.Distinct((dynamic)new[] { 1 })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => MirroredConsumers.Pick(Enumerable.Distinct((dynamic)new[] { 1 }), Enumerable.Distinct((dynamic)new object[] { \"a\" })) == false) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => MirroredSameResultConsumers.Pick(Enumerable.Distinct((dynamic)new object[] { \"a\" }), Enumerable.Distinct((dynamic)new[] { 1 })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => MirroredSameResultConsumers.Pick(Enumerable.Distinct((dynamic)new[] { 1 }), Enumerable.Distinct((dynamic)new object[] { \"a\" })) == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => new MirroredHolder(Enumerable.Distinct((dynamic)new object[] { \"a\" }), Enumerable.Distinct((dynamic)new[] { 1 })).Overload == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => BaseProbe.ExceptionType((Func<bool>)(() => MirroredConsumers.Pick(Enumerable.Distinct((dynamic)new[] { 1 }), Enumerable.Distinct((dynamic)new[] { 2 })) == 1)) == \"RuntimeBinderException\") == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => DominantMirroredConsumers.Pick(Enumerable.Distinct((dynamic)new object[] { \"a\" }), Enumerable.Distinct((dynamic)new[] { 1 })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => DominantMirroredConsumers.Pick(Enumerable.Distinct((dynamic)new[] { 1 }), Enumerable.Distinct((dynamic)new[] { 2 })) == 3) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void DistinctConsumerSelectsTheBestOverloadOfTheWholeCall(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
@@ -1805,6 +4946,28 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                 internal static int Pick(IEnumerable<ILeft> first, IEnumerable<object> second) => 1;
                 internal static int Pick(IEnumerable<object> first, IEnumerable<ILeft> second) => 2;
                 internal static int Pick(IEnumerable<object> first, IEnumerable<object> second) => 3;
+            }
+            public static class MirroredConsumers
+            {
+                internal static int Pick(IEnumerable<object> first, System.Collections.IEnumerable second) => 1;
+                internal static bool Pick(System.Collections.IEnumerable first, IEnumerable<object> second) => false;
+            }
+            public static class MirroredSameResultConsumers
+            {
+                internal static int Pick(IEnumerable<object> first, System.Collections.IEnumerable second) => 1;
+                internal static int Pick(System.Collections.IEnumerable first, IEnumerable<object> second) => 2;
+            }
+            public static class DominantMirroredConsumers
+            {
+                internal static int Pick(IEnumerable<object> first, System.Collections.IEnumerable second) => 1;
+                internal static int Pick(System.Collections.IEnumerable first, IEnumerable<object> second) => 2;
+                internal static int Pick(IEnumerable<object> first, IEnumerable<object> second) => 3;
+            }
+            public sealed class MirroredHolder
+            {
+                public readonly int Overload;
+                internal MirroredHolder(IEnumerable<object> first, System.Collections.IEnumerable second) => Overload = 1;
+                internal MirroredHolder(System.Collections.IEnumerable first, IEnumerable<object> second) => Overload = 2;
             }
             public static class BaseProbe
             {
@@ -2482,37 +5645,6 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             }
         }
 
-        [RavenTheory(RavenTestCategory.Indexes)]
-        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
-        // The index may call the object delegate source helper itself, without additional sources or assemblies. Such a call stays an
-        // ordinary call of the identity helper and is not lowered like a generated marker, so it compiles without the extern alias
-        // that only the generated markers use.
-        public void ExplicitObjectDelegateSourceCompilesWithoutAdditionalSources(Options options)
-        {
-            using var store = GetDocumentStore(options);
-            const string indexName = "PrimitiveArrays/ExplicitObjectDelegateSource";
-            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
-            {
-                Name = indexName,
-                Maps = { "from item in docs.PrimitiveArrayItems select new { Values = Enumerable.Where(DynamicEnumerable.ObjectDelegateSource(item.Tags), tag => tag != null) }" },
-                Fields = { ["Values"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
-            }));
-            using (var session = store.OpenSession())
-            {
-                session.Store(new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } });
-                session.SaveChanges();
-            }
-
-            Indexes.WaitForIndexing(store, allowErrors: true);
-            var errors = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors;
-            Assert.False(errors.Any(), string.Join(Environment.NewLine, errors.Select(x => x.Error)));
-            using (var session = store.OpenSession())
-            {
-                var result = session.Advanced.RawQuery<StoredTagsResult>($"from index '{indexName}' select Values").Single();
-                Assert.Equal(new[] { "alpha", "b" }, result.Values);
-            }
-        }
-
         private sealed class StoredTagsResult
         {
             public string[] Values { get; set; }
@@ -2527,7 +5659,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Count(item.Tags, tag => TupleProbe.Tally(Enumerable.Distinct((dynamic)" + InternalTupleValues + ")) == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => TupleFallbackProbe.Tally(Enumerable.Distinct((dynamic)" + InternalTupleValues + "), value => 1) == 2) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(Enumerable.Distinct(Enumerable.Distinct((dynamic)new[] { \"a\", \"a\", \"b\" }))) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
-        // The PR already supports comparer-first arguments over an iterator; keep that behavior while moving the call site.
+        // Comparer-first named arguments preserve the nested Distinct result.
         [RavenData("Enumerable.Count(Enumerable.Distinct(comparer: (dynamic)null, source: Enumerable.Distinct((dynamic)new[] { \"a\", \"a\", \"b\" }))) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void DistinctKeepsInternalAdditionalSourceEquality(Options options, string expression)
         {
@@ -2563,6 +5695,363 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                 "Enumerable.Count(item.Tags, tag => !GenericOnlyProbe.Pick<object>(Enumerable.Distinct((dynamic)new[] { \"a\", \"a\", \"b\" }))) == 2",
                 new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
                 new Dictionary<string, string> { ["ElementTypeConsumers.cs"] = ElementTypeConsumerSources });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), (Func<int, bool>)(x => x > 1)) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Count(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), (Func<int, bool>)(x => x > 1)) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => SequenceConsumer.Pick(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })) == 1) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctInferredGenericConsumerKeepsElementType(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
+                new Dictionary<string, string>
+                {
+                    ["SequenceConsumer.cs"] = """
+                        using System.Collections.Generic;
+                        public static class SequenceConsumer
+                        {
+                            internal static int Pick<T>(IEnumerable<T> values) => 1;
+                            internal static int Pick(IEnumerable<object> values) => 2;
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Union", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Union", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Concat", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Concat", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Intersect", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Intersect", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Except", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Except", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctMultiSequenceConsumersKeepObjectAndTypedInputs(Options options, string operation, bool documentInput)
+        {
+            string other = documentInput ? "item.Values" : "new[] { 2, 3 }";
+            int typedCount = operation switch { "Union" => 3, "Concat" => 4, _ => 1 };
+            // Document integers and CLR literals still have a separate numeric-equality contract; assert reachability here.
+            string comparison = documentInput ? ">= 0" : "== " + typedCount;
+            string expression = "Enumerable.Count(item.Tags, tag => Enumerable.Count(Enumerable." + operation +
+                                "(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), " + other + ")) " + comparison + ") == 1";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "gate" }, Values = new[] { 1L, 2L } });
+        }
+
+        private sealed class ObjectSequenceItem
+        {
+            public Dictionary<string, int> Profile { get; set; }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count((DynamicBlittableJson)item.Profile) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Count((DynamicBlittableJson)item.Profile) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.Contains((DynamicBlittableJson)item.Profile, \"missing\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!System.Linq.Enumerable.Contains((DynamicBlittableJson)item.Profile, \"missing\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(new DynamicDictionary(new Dictionary<object, object> { { \"a\", 1 }, { \"b\", 2 } })) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Count(new DynamicDictionary(new Dictionary<object, object> { { \"a\", 1 }, { \"b\", 2 } })) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StaticLinqCallsKeepObjectSequenceViews(Options options, string expression)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/ObjectSequenceViews";
+            Exception compilationError = Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.ObjectSequenceItems select new { Found = " + expression + " }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            })));
+            Assert.Null(compilationError);
+            using (var session = store.OpenSession())
+            {
+                session.Store(new ObjectSequenceItem { Profile = new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 } });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(Enumerable.Distinct(source: new object[] { \"a\", \"b\" }, source: new object[] { \"x\" }))", "CS1740", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Distinct(new object[] { \"a\", \"b\" }, source: new object[] { \"x\" }))", "CS1744", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StaticDistinctKeepsRepeatedArgumentErrors(Options options, string expression, string diagnostic)
+        {
+            using var store = GetDocumentStore(options);
+            IndexCompilationException error = Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = "PrimitiveArrays/RepeatedDistinctArguments",
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Value = " + expression + " }" }
+            })));
+            Assert.Contains(diagnostic, error.Message);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Contains(new[] { 1, 2 }, null)", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new[] { 1, 2 }, \"a\", null)", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { 1 }, new[] { \"a\" }, null)", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { 1 }, new[] { \"a\" }, EqualityComparer<object>.Default)", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(new object[] { \"a\" }), new[] { \"a\" }, 42))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(5, 5)", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(second: 5, first: new object[] { 5 })", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Concat(5, new[] { 5 })", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.Distinct(5).Any())", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(((long[])item.Values).Length, 5)", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(new int[] { (int)item.Values[0], (int)item.Values[1] }, (Func<object, bool>)(v => (int)v > 0))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count<object>(new int[] { (int)item.Values[0], (int)item.Values[1] }, (Func<object, bool>)(v => (int)v > 0))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(System.Linq.Enumerable.Where(new int[] { (int)item.Values[0], (int)item.Values[1] }, (Func<dynamic, bool>)(v => v > 0)))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Where(new int[] { (int)item.Values[0], (int)item.Values[1] }, (object v) => (int)v > 0))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Where(new[] { 1, 2 }, (Func<object, bool>)(x => true)))", "CS1503", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StaticLinqCallsKeepWrittenArgumentErrors(Options options, string expression, string diagnostic)
+        {
+            using var store = GetDocumentStore(options);
+            IndexCompilationException error = Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = "PrimitiveArrays/WrittenArgumentErrors",
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Value = " + expression + " }" }
+            })));
+            Assert.Contains(diagnostic, error.Message);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Contains(new[] { 1, 2 }, \"a\")", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Concat(new[] { \"AB\" }, \"CD\").Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Contains(new[] { 1, 2 }, \"a\")", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Concat(new[] { \"AB\" }, \"CD\").Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Contains(new[] { 1, 2 }, \"a\")", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Concat(new[] { \"AB\" }, \"CD\").Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(value: \"a\", source: new[] { 1, 2 })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Concat(second: \"CD\", first: new[] { \"AB\" }).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(new[] { new Left() }, new Right())", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { 1 }, new[] { \"a\" })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(Enumerable.ToArray(new[] { 1, 2 }), \"a\")", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Concat(Enumerable.ToList(new[] { \"AB\" }), \"CD\").Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Distinct(new[] { 1, 2 }, EqualityComparer<long>.Default).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("System.Linq.Enumerable.Distinct(new[] { 1, 2 }, EqualityComparer<long>.Default).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("global::System.Linq.Enumerable.Distinct(new[] { 1, 2 }, EqualityComparer<long>.Default).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(new[] { 1, 2 }, new[] { 1L })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Append(new[] { 1 }, \"a\")", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(new[] { new Left() }, new[] { new Right() })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union((IEnumerable<dynamic>)new object[] { 1 }, new[] { 2, 3 })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union((IEnumerable<object>)new object[] { 1 }, new[] { 2, 3 })", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(second.Values, new[] { 2, 3 })",
+            "let first = new { Values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }) } let second = new { Values = (IEnumerable<dynamic>)new object[] { 1 } }",
+            SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(Enumerable.Distinct(new object[] { \"a\", \"b\" }), new[] { \"a\" }, StringComparer.OrdinalIgnoreCase).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Intersect(comparer: StringComparer.Ordinal, second: new[] { \"a\" }, first: Enumerable.Distinct(new object[] { \"a\" })).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, StringComparer.OrdinalIgnoreCase).Count()", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StaticSequenceConsumersKeepTypeInferenceErrors(Options options, string expression, string lets)
+        {
+            using var store = GetDocumentStore(options);
+            IndexCompilationException error = Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = "PrimitiveArrays/StaticInference",
+                Maps = { "from item in docs.PrimitiveArrayItems " + lets + " select new { Value = " + expression + " }" },
+                AdditionalSources = { ["ElementTypes.cs"] = "internal struct Left { } internal struct Right { }" }
+            })));
+            Assert.Contains("CS0411", error.Message);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Append(Enumerable.Distinct(new[] { 1 }), \"a\").Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(Enumerable.Distinct(new[] { 1 }), new[] { \"a\" }).Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Append(element: \"a\", source: Enumerable.Distinct(new[] { 1 })).Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Distinct(new[] { 1 }).Append(\"a\").Count() == 2", "CS1929", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Distinct(new[] { 1 }).Union(new[] { \"a\" }).Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Append(Enumerable.ToArray(new[] { 1 }), \"a\").Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Union(Enumerable.ToList(new[] { 1 }), new[] { \"a\" }).Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Append(Enumerable.Range(0, 1), \"a\").Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Append(new[] { 1 }, \"a\").Count() == 2", "CS0411", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NativeSequenceConsumersKeepWrittenTypeErrors(Options options, string expression, string diagnostic)
+        {
+            using var store = GetDocumentStore(options);
+            IndexCompilationException error = Assert.Throws<IndexCompilationException>(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = "PrimitiveArrays/NativeConsumerTypeErrors",
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Value = Enumerable.Count((IEnumerable<object>)item.Tags, tag => " + expression + ") }" }
+            })));
+            Assert.Contains(diagnostic, error.Message);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => Enumerable.Append(Enumerable.Distinct(new[] { 1 }), 2).Count() == 2) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => Enumerable.Append(Enumerable.Distinct(new object[] { 1 }), \"a\").Count() == 2) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => Enumerable.Distinct(new[] { 1 }).Append(2).Count() == 2) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(box.Values.Union(new[] { 2, 3 })) == 3", "let box = new { Values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }) }", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => Enumerable.Distinct(new object[] { 1, 2 }).Union(new[] { 2, 3 }).Count() == 3) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => NativeObjectConsumer.Pick(Enumerable.Distinct(new[] { 1 })) == 1) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((IEnumerable<object>)item.Tags, tag => new NativeObjectBox(Enumerable.Distinct(new[] { 1 })).Count == 1) == 1", "", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NativeSequenceConsumersKeepObjectViews(Options options, string expression, string lets)
+        {
+            const string additionalSource = """
+using System.Collections.Generic;
+using System.Linq;
+public static class NativeObjectConsumer
+{
+    public static int Pick(IEnumerable<object> values) => values.Count();
+}
+public sealed class NativeObjectBox
+{
+    public int Count;
+    public NativeObjectBox(IEnumerable<object> values) { Count = values.Count(); }
+}
+""";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "gate" } },
+                new Dictionary<string, string> { ["NativeObjectConsumers.cs"] = additionalSource }, lets);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("let values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })", "values", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("let box = new { Values = Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }) }", "box.Values", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SequenceConsumersKeepLoweredInferredValues(Options options, string lets, string value)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/InferredSequence";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems " + lets + " select new { Found = Enumerable.Count(Enumerable.Union(" + value + ", new[] { 2, 3 })) == 3 }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            }));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Tags = new[] { "gate" } });
+                session.SaveChanges();
+            }
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+            using (var session = store.OpenSession())
+                Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), item.Tags)) == 4", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Append(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), item.Tags[0])) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, (object)EqualityComparer<object>.Default)) >= 0", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, (dynamic)EqualityComparer<object>.Default)) >= 0", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, (IEqualityComparer<object>)EqualityComparer<object>.Default)) >= 0", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, (IEqualityComparer)EqualityComparer<object>.Default)) >= 0", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(new[] { \"a\", \"b\" }), new[] { \"A\" }, StringComparer.OrdinalIgnoreCase)) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Except(Enumerable.Distinct(new object[] { \"a\", \"b\" }), new[] { \"a\" }, (IEqualityComparer<string>)null)) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(Enumerable.Distinct(item.Tags), new[] { \"a\" }, null)) >= 0", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctConsumersWithObjectArgumentsKeepFacade(Options options, string expression)
+        {
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a", "b" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctTypedSequenceArgumentKeepsDynamicCast(Options options)
+        {
+            AssertPrimitiveArrayExpression(options,
+                "Enumerable.Count(item.Tags, tag => Enumerable.Count(Enumerable.Union(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), (dynamic)new[] { 2, 3 })) == 3) == 1",
+                new PrimitiveArrayItem { Tags = new[] { "gate" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Pick", 1, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Sum", 3, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Invoke", 3, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void DistinctDynamicReceiverConsumerKeepsElementType(Options options, string method, int expected)
+        {
+            string consumer = method == "Invoke" ? "((dynamic)(Func<IEnumerable<int>, int>)Enumerable.Sum)" : "((dynamic)probe)." + method;
+            string expression = "Enumerable.Count(item.Tags, tag => " + consumer +
+                                "(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })) == " + expected + ") == 2";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "alpha", "b" } },
+                new Dictionary<string, string>
+                {
+                    ["SequenceConsumer.cs"] = """
+                        using System.Collections.Generic;
+                        public sealed class SequenceConsumer
+                        {
+                            internal int Pick(IEnumerable<int> values) => 1;
+                            internal int Pick(IEnumerable<object> values) => 2;
+                            internal int Sum(IEnumerable<int> values) => System.Linq.Enumerable.Sum(values);
+                        }
+                        """
+                }, lets: "let probe = new SequenceConsumer()");
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void EnumerableCatchVariableKeepsItsCustomContains(Options options)
+        {
+            const string expression = "((Func<bool>)(() => { try { Probe.Check((string)item.Tags[0]); return false; } " +
+                                      "catch (ProbeException Enumerable) { return Enumerable.Contains(new[] { \"A\" }, (string)item.Tags[0]); } }))()";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a" } },
+                new Dictionary<string, string>
+                {
+                    ["Probe.cs"] = """
+                        public sealed class ProbeException : System.Exception
+                        {
+                            internal bool Contains(string[] source, string value) =>
+                                System.Linq.Enumerable.Contains(source, value, System.StringComparer.OrdinalIgnoreCase);
+                        }
+                        public static class Probe
+                        {
+                            internal static void Check(string value) { if (value == "a") throw new ProbeException(); }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData(false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ValueArrayOrderingKeepsUserExtensionBinding(Options options, bool marker)
+        {
+            string expression = marker ? "\"user\".Equals(new[] { 2, 1 }.OrderBy(x => x).First())" : "object.Equals(2, new[] { 2, 1 }.OrderBy(x => x).First())";
+            string result = marker ? "new object[] { \"user\" }" : "System.Linq.Enumerable.Cast<object>(source)";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem(), new Dictionary<string, string>
+            {
+                ["ValueArrayOrder.cs"] = "namespace UserOrdering { public static class ValueArrayOrder { internal static System.Collections.Generic.IEnumerable<object> " +
+                                         "OrderBy(this System.Collections.IEnumerable source, System.Func<object, object> keySelector) => " + result + "; } }"
+            });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ValueArrayOrderingKeepsUserExtensionOverload(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "new int[] { 1, 2 }.OrderBy(x => x.GetHashCode()).ToString() == \"object\"", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["NumericOrdering.cs"] = """
+                        namespace Raven.Server.Documents.Indexes.Static.Generated
+                        {
+                            public static class NumericOrdering
+                            {
+                                internal static string OrderBy(this int[] source, System.Func<object, object> keySelector) => "object";
+                                internal static string OrderBy(this int[] source, System.Func<object, int> keySelector) => "int";
+                            }
+                        }
+                        """
+                });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ClrArrayOrderingPreservesJaggedArrayElements(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "Enumerable.OrderBy(new string[][] { new[] { \"b\" }, new[] { \"a\" } }, x => x[0]).First()[0] == \"a\"", new PrimitiveArrayItem());
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
+        public void MixedArrayOrderingKeepsFallbackForThenBy(Options options)
+        {
+            AssertPrimitiveArrayExpression(options, "Enumerable.ThenBy(new[] { \"bb\", \"a\" }.OrderBy(x => x.Length), x => x).First() == \"a\"", new PrimitiveArrayItem(),
+                new Dictionary<string, string>
+                {
+                    ["UnusedOrdering.cs"] = """
+                        namespace UserOrdering
+                        {
+                            public static class Ordering
+                            {
+                                internal static string[] OrderByDescending(this string[] source, System.Func<object, object> selector) => source;
+                            }
+                        }
+                        """
+                });
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
@@ -2634,13 +6123,13 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
-        [RavenData("lambda", true, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData("user-int", false, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData("mixed", false, SearchEngineMode = RavenSearchEngineMode.All)]
-        [RavenData("user-struct", false, SearchEngineMode = RavenSearchEngineMode.All)]
-        public void StringArrayOrderingIgnoresInapplicableExtensions(Options options, string calls, bool optimized)
+        [RavenData("lambda", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("user-int", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("mixed", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("user-struct", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void StringArrayOrderingIgnoresInapplicableExtensions(Options options, string calls)
         {
-            const string lambda = "new string[] { \"b\", \"a\" }.OrderBy(value => value).First() == \"a\"";
+            const string lambda = "new string[] { \"b\", \"a\" }.OrderBy(value => value).First() == \"a\" && new string[] { \"b\", \"a\" }.OrderBy(value => value).ToArray() is string[]";
             const string userCall = "new string[] { \"b\", \"a\" }.OrderBy(1).First() == \"b\"";
             string expression = calls switch
             {
@@ -2691,15 +6180,18 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
             using (var session = store.OpenSession())
                 Assert.True(session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found").Single().Found);
-
-            // Both routes return the right result; the dispatch assertion protects the allocation-sensitive path.
-            var index = (MapIndex)Databases.GetDocumentDatabaseInstanceFor(store).GetAwaiter().GetResult().IndexStore.GetIndex(indexName);
-            Assert.Equal(optimized, index._compiled.Source.Contains("OrderByWithDefaultComparer"));
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("Enumerable.Contains(d.Tags, \"x\")", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.SequenceEqual(d.Tags, new[] { \"x\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(new[] { \"x\" }, d.Tags)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Concat(d.Tags, new[] { \"fallback\" })) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Concat(new[] { \"fallback\" }, d.Tags)) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(d.Tags, new[] { \"fallback\" })) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Union(new[] { \"fallback\" }, d.Tags)) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Except(d.Tags, new[] { \"fallback\" })) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Append(d.Tags, \"fallback\")) == 2", SearchEngineMode = RavenSearchEngineMode.All)]
         public void StoredStringSequenceOperandFailsOnlyItsDocumentInsteadOfStoringFalse(Options options, string expression)
         {
             using var store = GetDocumentStore(options);
@@ -2735,10 +6227,164 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.SequenceEqual(item.Group, \"x-mas\")", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(item.Tags, \"x-mas\")", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("!Enumerable.Contains(item.Tags, \"x\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(Enumerable.Concat(item.Group, \"!\"), \"x-mas!\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual<char>(Enumerable.Append(item.Group, '!'), \"x-mas!\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains<char>(Enumerable.Union(item.Group, \"z\"), 'z')", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Append(item.Tags, \"third\")) == 3", SearchEngineMode = RavenSearchEngineMode.All)]
         public void StringOperandsKeepCharacterAndInstanceSemantics(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression,
                 new PrimitiveArrayItem { Group = "x-mas", Tags = new[] { "x-mas", "hanuka" } });
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("conditional", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("local", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("object-comparer", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ObjectSequenceConsumersRejectScalarTextAndKeepValidGroups(Options options, string form)
+        {
+            const string choice = "((bool)line.UseOwnTags ? line.Tags : Enumerable.Distinct(new[] { 2, 2, 4 }))";
+            string predicate = form switch
+            {
+                "conditional" => $"line => System.Linq.Enumerable.Count<object>((IEnumerable<object>){choice}) > 0",
+                "local" => $"(Func<dynamic, bool>)(line => {{ var tags = {choice}; return System.Linq.Enumerable.Count<object>((IEnumerable<object>)tags) > 0; }})",
+                "object-comparer" => "line => (bool)line.UseOwnTags ? Enumerable.Count(Enumerable.Distinct(line.Tags, EqualityComparer<object>.Default)) > 0 : true",
+                _ => throw new ArgumentOutOfRangeException(nameof(form))
+            };
+            using var store = GetDocumentStore(options);
+            const string indexName = "PrimitiveArrays/TagGroups";
+            const string textId = "PrimitiveArrayItems/text";
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.PrimitiveArrayItems select new { Name = item.Group, Has = Enumerable.Count(item.MixedTags, " + predicate + ") > 0 }" },
+                Fields = { ["Name"] = new IndexFieldOptions { Storage = FieldStorage.Yes }, ["Has"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            }));
+            using (var session = store.OpenSession())
+            {
+                foreach (var (name, ownTags, tags) in new (string, bool, object)[]
+                         { ("text", true, "ab"), ("array", true, new[] { "a", "b" }), ("defaults", false, "ab") })
+                {
+                    session.Store(new PrimitiveArrayItem
+                    {
+                        Group = name,
+                        MixedTags = new object[] { new { UseOwnTags = ownTags, Tags = tags } }
+                    }, "PrimitiveArrayItems/" + name);
+                }
+                session.SaveChanges();
+            }
+
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            string expected = $"attempts=3 errors=1 entries=2 failed=[{textId}:RuntimeBinderException]";
+            string snapshot = WaitForOperandSnapshot(store, indexName, expected);
+            using var read = store.OpenSession();
+            var rows = read.Advanced.RawQuery<ScalarOperandResult>($"from index '{indexName}' select Name, Has").ToList();
+            var results = rows.OrderBy(row => row.Name).Select(row => row.Name + ":" + row.Has);
+            Assert.Equal(expected + " rows=[array:True, defaults:True]", snapshot + $" rows=[{string.Join(", ", results)}]");
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("query", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("method", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("query", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("method", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("foreach", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NestedCharacterIterationPreservesWrittenSequenceCasts(Options options, string form, bool castToObjects)
+        {
+            const string characters = "((string)item.Group == \"ab\" ? (string)item.Group : Enumerable.Distinct(new char[] { 'c', 'c', 'd' }))";
+            string source = castToObjects ? "(IEnumerable<object>)" + characters : characters;
+            string predicate = form == "foreach"
+                ? "(Func<dynamic, bool>)(tag => { int length = 0; foreach (var ch in " + source + ") length++; return length == 2; })"
+                : "tag => (from ch in " + source + " select ch).Count() == 2";
+            string projection = "new { Has = Enumerable.Count(item.Tags, " + predicate + ") == 1 }";
+            string map = form == "method" ? "docs.PrimitiveArrayItems.Select(item => " + projection + ")" : "from item in docs.PrimitiveArrayItems select " + projection;
+            const string indexName = "PrimitiveArrays/Characters";
+            const string documentId = "PrimitiveArrayItems/characters";
+            using var store = GetDocumentStore(options);
+            store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { map },
+                Fields = { ["Has"] = new IndexFieldOptions { Storage = FieldStorage.Yes } }
+            }));
+            using (var write = store.OpenSession())
+            {
+                write.Store(new PrimitiveArrayItem { Group = "ab", Tags = new[] { "go" } }, documentId);
+                write.SaveChanges();
+            }
+
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            string expected = castToObjects ? $"attempts=1 errors=1 entries=0 failed=[{documentId}:RuntimeBinderException]" : "attempts=1 errors=0 entries=1 failed=[]";
+            Assert.Equal(expected, WaitForOperandSnapshot(store, indexName, expected));
+            if (castToObjects)
+            {
+                var error = Assert.Single(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).Single().Errors);
+                Assert.Contains("IEnumerable", error.Error);
+                return;
+            }
+
+            using var read = store.OpenSession();
+            Assert.True(read.Advanced.RawQuery<ScalarOperandResult>($"from index '{indexName}' select Has").Single().Has);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("constructor", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("method group", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("customer struct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("generic customer struct", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("customer overload", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("sum", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("dynamic source", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void NestedQueriesPreserveTheirNativeElementType(Options options, string consumer)
+        {
+            const string distinctChars = "Enumerable.Distinct(((string)code).ToCharArray())";
+            const string letters = "(from ch in " + distinctChars + " where char.IsLetter(ch) select ch)";
+            string expression = consumer switch
+            {
+                "constructor" => "Enumerable.Count(item.Tags, code => new string(" + letters + ".ToArray()) == \"AB\") == 1",
+                "method group" => "Enumerable.Count(item.Tags, code => (from ch in " + distinctChars + " select ch).Count(char.IsLetter) == 2) == 1",
+                "customer overload" => "Enumerable.Count(item.Tags, code => CodeFormat.Match(" + letters + ".ToArray())) == 1",
+                "customer struct" => "Enumerable.Count(item.Tags, code => Readings.Match((from row in Enumerable.Distinct(Readings.Parse((string)code)) select row).ToArray())) == 1",
+                "generic customer struct" => "Enumerable.Count(item.Tags, code => Readings.Match((from pair in Enumerable.Distinct(Readings.Pairs((string)code)) select pair).ToArray())) == 1",
+                "sum" => "Enumerable.Count(item.MixedTags, line => (from amount in Enumerable.Distinct(new int[] { (int)line.First, (int)line.Second }) select amount).Sum() == 3) == 1",
+                "dynamic source" => "Enumerable.Count(item.Tags, tag => (from value in Enumerable.Distinct(item.Tags) select value).Count() == 2) == 2",
+                _ => throw new ArgumentOutOfRangeException(nameof(consumer))
+            };
+            var item = new PrimitiveArrayItem { Tags = new[] { "AA-BB", "C-C" }, MixedTags = new object[] { new { First = 1, Second = 2 }, new { First = 4, Second = 4 } } };
+            var sources = new Dictionary<string, string>
+            {
+                ["Readings.cs"] = """
+                    using System.Collections.Generic;
+                    using System.Linq;
+                    internal readonly struct Reading
+                    {
+                        internal Reading(char letter) { Letter = letter; }
+                        internal char Letter { get; }
+                    }
+                    internal static class Readings
+                    {
+                        internal static Reading[] Parse(string code) => code.Where(char.IsLetter).Select(ch => new Reading(ch)).ToArray();
+                        internal static KeyValuePair<Reading, int>[] Pairs(string code) =>
+                            Parse(code).Select(row => new KeyValuePair<Reading, int>(row, 1)).ToArray();
+                        internal static bool Match(Reading[] values) => values.Length == 2 && values[0].Letter == 'A' && values[1].Letter == 'B';
+                        internal static bool Match(KeyValuePair<Reading, int>[] values) => values.Length == 2 && values[0].Key.Letter == 'A' && values[1].Key.Letter == 'B';
+                        internal static bool Match(object[] values) => false;
+                    }
+                    """,
+                ["CodeFormat.cs"] = "internal static class CodeFormat { internal static bool Match(char[] letters) => new string(letters) == \"AB\"; internal static bool Match(object[] values) => false; }"
+            };
+            AssertPrimitiveArrayMap(options, "docs.PrimitiveArrayItems.Select(item => new { Found = " + expression + " })", item, sources);
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Enumerable.Count(values, v => v > 0)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(global::System.Linq.Enumerable.Where(values, v => v > 0))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count(Enumerable.Cast<object>(values), (Func<object, bool>)(v => (int)v > 0))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Count((dynamic)values, (Func<object, bool>)(v => (int)v > 0))", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void ObjectCallbacksKeepInferredBoxedAndDynamicSources(Options options, string count)
+        {
+            string expression = count.Replace("values", "new int[] { (int)item.Values[0], (int)item.Values[1] }") + " == 1";
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Values = new long[] { -1, 3 } });
         }
 
         private sealed class StringOperandItem
@@ -2762,6 +6408,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Contains(d.Age, 5)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(d.Age, 5, EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.SequenceEqual(d.Tags, d.Age)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.SequenceEqual(d.Tags, d.Age, EqualityComparer<object>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.SequenceEqual(d.Age, d.Tags)", SearchEngineMode = RavenSearchEngineMode.All)]
         public void ScalarSequenceOperandFailsOnlyItsDocumentInsteadOfStoringFalse(Options options, string expression)
         {
@@ -2829,11 +6476,14 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("!Enumerable.Contains(new[] { \"a\" }, \"a\")", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("!Enumerable.Contains(new[] { \"a\" }, \"a\", null)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("!Enumerable.SequenceEqual(new[] { \"a\" }, new[] { \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Enumerable.SequenceEqual(new[] { \"a\" }, new[] { \"a\" }, null)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("\"index\".Equals(Enumerable.Concat(new[] { \"a\" }, new[] { \"b\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("\"index\".Equals(Enumerable.ToArray(new[] { \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("\"index\".Equals(Enumerable.ToList(new[] { \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("\"index\".Equals(Enumerable.Count(new[] { \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("\"index\".Equals(Enumerable.OrderBy(new[] { \"b\", \"a\" }, x => x).First())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!Raven.Server.Documents.Indexes.Static.Generated.Enumerable.Contains(new[] { \"a\" }, \"a\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("!global::Raven.Server.Documents.Indexes.Static.Generated.Enumerable.SequenceEqual(new[] { \"a\" }, new[] { \"a\" })", SearchEngineMode = RavenSearchEngineMode.All)]
         public void StaticCallsOfEnumerableTypeDeclaredInIndexNamespaceKeepUserMethods(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "a" } },
@@ -2859,6 +6509,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                     public static bool Contains(object source, object value) => false;
                     public static bool Contains(object source, object value, object comparer) => false;
                     public static bool SequenceEqual(object first, object second) => false;
+                    public static bool SequenceEqual(object first, object second, object comparer) => false;
                     public static string Concat(object first, object second) => "index";
                     public static string ToArray(object source) => "index";
                     public static string ToList(object source) => "index";
@@ -2898,15 +6549,6 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                 });
         }
 
-        [RavenTheory(RavenTestCategory.Indexes)]
-        [RavenData(SearchEngineMode = RavenSearchEngineMode.All)]
-        // A generated object delegate marker keeps its lowering next to a call of the helper written in the index.
-        public void GeneratedObjectDelegateMarkerNextToExplicitHelperCallKeepsLowering(Options options)
-        {
-            AssertPrimitiveArrayExpression(options, "Enumerable.Count(Enumerable.Where(DynamicEnumerable.ObjectDelegateSource(item.Tags), x => x != null)) == 2",
-                new PrimitiveArrayItem { Tags = new[] { "a", null, "b" } });
-        }
-
         private void AssertReduceExpression(Options options, string expression, Dictionary<string, string> additionalSources = null)
         {
             using var store = GetDocumentStore(options);
@@ -2941,7 +6583,7 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         // Results of internal BCL iterators keep their public interfaces for dynamic binding.
         [RavenData("Enumerable.First(Enumerable.Where(item.Tags, tag => tag == \"b\")) == \"b\"", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => Enumerable.First(Enumerable.Reverse(tag)) == 'a') == 1", SearchEngineMode = RavenSearchEngineMode.All)]
-        // The calls are fully qualified so no rewrite applies: Count binds to the char elements of a dynamic Distinct result.
+        // Namespace qualification preserves the char element contract of the dynamic Distinct result.
         [RavenData("Enumerable.Count(item.Tags, tag => System.Linq.Enumerable.Count(System.Linq.Enumerable.Distinct(tag)) == 4) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Count(item.Tags, tag => System.Linq.Enumerable.Count(System.Linq.Enumerable.Distinct((IEnumerable<char>)tag)) == 4) == 1", SearchEngineMode = RavenSearchEngineMode.All)]
         public void DynamicBindingOfIteratorResultsExecutes(Options options, string expression)
@@ -2997,6 +6639,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenTheory(RavenTestCategory.Indexes)]
         [RavenData("ErrorProbe.ParamName((Func<bool>)(() => Enumerable.SequenceEqual((IEnumerable<object>)item.Values, (IEnumerable<object>)null))) == \"second\"", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("ErrorProbe.ParamName((Func<bool>)(() => Enumerable.SequenceEqual((IEnumerable<object>)null, (IEnumerable<object>)item.Values))) == \"first\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ErrorProbe.ParamName((Func<bool>)(() => Enumerable.SequenceEqual((IEnumerable<object>)item.Values, (IEnumerable<object>)null, EqualityComparer<object>.Default))) == \"second\"", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ErrorProbe.ParamName((Func<bool>)(() => Enumerable.SequenceEqual((IEnumerable<object>)null, (IEnumerable<object>)item.Values, EqualityComparer<object>.Default))) == \"first\"", SearchEngineMode = RavenSearchEngineMode.All)]
         public void SequenceEqualOfStoredArrayReportsNullArgument(Options options, string expression)
         {
             AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Values = new[] { 1L } },
@@ -3461,17 +7105,18 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             Assert.Equal(map, Assert.Single(store.Maintenance.Send(new GetIndexOperation(index.IndexName)).Maps));
             using (var session = store.OpenSession())
             {
-                session.Store(new PrimitiveArrayItem { Values = new[] { 97L, 98L } });
-                session.Store(new PrimitiveArrayItem { Values = new[] { 99L, 100L } });
+                session.Store(new PrimitiveArrayItem { Values = new[] { 97L, 98L } }, "items/a");
+                session.Store(new PrimitiveArrayItem { Values = new[] { 99L, 100L } }, "items/c");
                 session.SaveChanges();
             }
             Indexes.WaitForIndexing(store, allowErrors: true);
             Assert.Empty(store.Maintenance.Send(new GetIndexErrorsOperation(new[] { index.IndexName })).Single().Errors);
             using (var session = store.OpenSession())
             {
-                bool[] results = session.Advanced.RawQuery<ClrContainsResult>($"from index '{index.IndexName}' select Found")
-                    .ToList().Select(result => result.Found).OrderBy(found => found).ToArray();
-                Assert.Equal(new[] { false, true }, results);
+                bool a = session.Advanced.RawQuery<ClrContainsResult>($"from index '{index.IndexName}' where id() = 'items/a' select Found").Single().Found;
+                bool c = session.Advanced.RawQuery<ClrContainsResult>($"from index '{index.IndexName}' where id() = 'items/c' select Found").Single().Found;
+                Assert.True(a, "items/a contains 'a'.");
+                Assert.False(c, "items/c does not contain 'a'.");
             }
         }
 
@@ -3751,9 +7396,10 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
         [RavenData("Enumerable.Contains(item.Letters.ToArray(), 'b', EqualityComparer<char>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("item.Letters.OrderBy(x => x, Comparer<char>.Default).First().ToString() == \"a\"", SearchEngineMode = RavenSearchEngineMode.All)]
         [RavenData("Enumerable.Contains(new[] { 'a', 'b' }, 'b', EqualityComparer<char>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Enumerable.Contains(item.Tags, 'b', EqualityComparer<char>.Default)", SearchEngineMode = RavenSearchEngineMode.All)]
         public void CharacterComparersAcceptStoredValues(Options options, string expression)
         {
-            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Letters = new[] { 'b', 'a' } });
+            AssertPrimitiveArrayExpression(options, expression, new PrimitiveArrayItem { Tags = new[] { "b", "ab" }, Letters = new[] { 'b', 'a' } });
         }
 
         [RavenTheory(RavenTestCategory.Indexes)]
@@ -4149,7 +7795,9 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
                     foreach (char character in new[] { (char)code, 'z' })
                     {
                         bool? expected = null;
-                        Exception expectedException = Record.Exception(() => expected = text.Equals(character.ToString()));
+                        // Live UTF-8 text cannot represent a lone surrogate; preserve the disposed-value fallback separately.
+                        Exception expectedException = Record.Exception(() => expected = disposed == false && char.IsSurrogate(character)
+                            ? false : text.Equals(character.ToString()));
                         object[] left = { text };
                         object[] right = { character };
                         Func<bool>[] operations =
@@ -4223,8 +7871,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             {
                 var results = session.Advanced.RawQuery<CharacterSequenceResult>($"from index '{indexName}' order by Code as long select Code, Found").ToArray();
                 Assert.Equal(characters, results.Select(x => x.Code));
-                // Preserve LazyStringValue's existing cached/uncached surrogate behavior.
-                Assert.All(results, result => Assert.Equal(cached == false || char.IsSurrogate((char)result.Code) == false, result.Found));
+                // Serializing a lone surrogate loses it; caching must not change whether it matches.
+                Assert.All(results, result => Assert.Equal(char.IsSurrogate((char)result.Code) == false, result.Found));
             }
         }
 
@@ -5014,6 +8662,59 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             }
         }
 
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("UnionDocumentFirst", new long[] { 3, 1, 2, 4 }, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("UnionArrayFirst", new long[] { 2, 4, 3, 1 }, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("IntersectDocumentFirst", new long[] { 3, 2 }, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("IntersectArrayFirst", new long[] { 2, 3 }, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void SetOperationsOnLongArraysPreserveValuesAndOrder(Options options, string operation, long[] expected)
+        {
+            using var store = GetDocumentStore(options);
+            var definition = new IndexDefinitionBuilder<PrimitiveArrayItem>("PrimitiveArrays/" + operation)
+            {
+                Map = operation switch
+                {
+                    "UnionDocumentFirst" => items => items.Select(item => new { Values = item.Values.Union(new[] { 2L, 4L, 3L, 2L }) }),
+                    "UnionArrayFirst" => items => items.Select(item => new { Values = new[] { 2L, 4L, 3L, 2L }.Union(item.Values) }),
+                    "IntersectDocumentFirst" => items => items.Select(item => new { Values = item.Values.Intersect(new[] { 2L, 4L, 3L, 2L }) }),
+                    "IntersectArrayFirst" => items => items.Select(item => new { Values = new[] { 2L, 4L, 3L, 2L }.Intersect(item.Values) }),
+                    _ => throw new ArgumentOutOfRangeException(nameof(operation))
+                },
+                Stores = { { item => item.Values, FieldStorage.Yes } }
+            }.ToIndexDefinition(store.Conventions);
+            Output.WriteLine(Assert.Single(definition.Maps));
+            store.Maintenance.Send(new PutIndexesOperation(definition));
+            using (var session = store.OpenSession())
+            {
+                session.Store(new PrimitiveArrayItem { Values = new[] { 3L, 1L, 3L, 2L } });
+                session.SaveChanges();
+            }
+
+            Indexes.WaitForIndexing(store, allowErrors: true);
+            var errors = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { definition.Name })).Single().Errors;
+            Assert.True(errors.Length == 0, string.Join(Environment.NewLine, errors.Select(error => error.Error)));
+            using (var session = store.OpenSession())
+            {
+                var row = session.Advanced.RawQuery<PrimitiveArrayItem>($"from index '{definition.Name}' select Values").Single();
+                Assert.Equal(expected, row.Values);
+            }
+        }
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void SetOperationsKeepExistingOperandContracts(bool intersect)
+        {
+            Func<object, object, IEnumerable<object>> operation = intersect ? DynamicEnumerable.Intersect : DynamicEnumerable.Union;
+            string[] values = { "a", "a" };
+            Assert.Equal(new object[] { "a" }, operation(values, values));
+            Assert.Equal("first", Assert.Throws<ArgumentNullException>(() => operation(null, values)).ParamName);
+            Assert.Equal("second", Assert.Throws<ArgumentNullException>(() => operation(values, null)).ParamName);
+            Assert.Throws<InvalidCastException>(() => operation("a", values));
+            Assert.Throws<InvalidCastException>(() => operation(values, new long[1, 1]));
+            Assert.Throws<InvalidCastException>(() => operation(new List<long> { 1 }, values));
+        }
+
         public class PrimitiveArrayLinqOperationsIndex : AbstractIndexCreationTask<PrimitiveArrayItem, PrimitiveArrayLinqOperationsIndex.Result>
         {
             public PrimitiveArrayLinqOperationsIndex()
@@ -5097,6 +8798,235 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             }
         }
 
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("Consumer<IEnumerable<object>>.Pick(Enumerable.Distinct(item.Tags))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Bag<object>.Size(Enumerable.Distinct(item.Tags))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Consumer<string>.PickObjects(Enumerable.Distinct(item.Tags))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("KeywordRules.Pick(Enumerable.Distinct((dynamic)new[] { \"a\", \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("KeywordRules.@is(Enumerable.Distinct((dynamic)new[] { \"a\", \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("KeywordRules.PickTyped(Enumerable.Distinct((dynamic)new[] { \"a\", \"a\" }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("KeywordBag<object>.Size(Enumerable.Distinct(item.Tags))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ConstrainedBag<object>.Size(Enumerable.Distinct(item.Tags), (object)\"marker\")", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ConstrainedBag<object>.Size(Enumerable.Distinct(item.Tags), item.Group.ToString())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ConstrainedBag<object,string>.Size(Enumerable.Distinct(item.Tags), item.Group.ToString())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("InstanceRules.ObjectBag.Size(Enumerable.Distinct(item.Tags), item.Group.ToString())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("InstanceRules.TextBag.Size(Enumerable.Distinct(item.Tags), item.Group.ToString())", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Bag<object>.Size(Enumerable.Distinct((dynamic)new[] { 1L, 1L, 2L }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Consumer<IEnumerable<object>>.Pick(Enumerable.Distinct((dynamic)new[] { 1L, 1L, 2L }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ParamsBag<object>.Size(Enumerable.Distinct((dynamic)new[] { 1L, 1L, 2L }))", SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("Preferring<object>.Size(Enumerable.Distinct((dynamic)new[] { 1L, 1L, 2L }), item.Group.ToString())", SearchEngineMode = RavenSearchEngineMode.All)]
+        public void AdditionalSourceSequenceAdaptersPreserveBoundSymbols(Options options, string expression)
+        {
+            var exception = Xunit.Record.Exception(() => AssertPrimitiveArrayExpression(options,
+                "Enumerable.Count(item.Tags, tag => " + expression + " == 2) == 3",
+                new PrimitiveArrayItem { Group = "marker", Tags = new[] { "a", "a", "b" } },
+                new Dictionary<string, string> { ["BoundSymbols.cs"] = BoundSymbolSources }));
+
+            Assert.True(exception == null, exception?.ToString());
+        }
+
+        private const string BoundSymbolSources = """
+            using System.Collections.Generic;
+            using System.Linq;
+
+            public static class Consumer<T>
+            {
+                internal static int Pick(T values) => 2;
+                internal static int Pick(IEnumerable<int> values) => 1;
+                internal static int PickObjects(IEnumerable<object> values) => 2;
+                internal static int PickObjects(IEnumerable<int> values) => 1;
+            }
+
+            public static class Bag<T>
+            {
+                internal static int Size(IEnumerable<T> values) => values.Count();
+                internal static int Size(IEnumerable<T> values, T skip) => values.Count(v => !Equals(v, skip));
+            }
+
+            public static class KeywordBag<@class> where @class : class
+            {
+                internal static int Size(IEnumerable<@class> values) => values.Count();
+                internal static int Size(IEnumerable<@class> values, @class skip) => values.Count(v => !Equals(v, skip));
+            }
+
+            public static class KeywordRules
+            {
+                internal static int Pick(IEnumerable<int> values) => 1;
+                internal static int Pick(IEnumerable<object> values) => 2;
+                internal static int @is(IEnumerable<int> values) => 1;
+                internal static int @is(IEnumerable<object> values) => 2;
+                internal static int PickTyped(IEnumerable<int> values) => 1;
+                internal static int PickTyped(IEnumerable<object> values) => 2;
+                internal static int PickTyped<@event>(IEnumerable<@event> values, @event marker) where @event : class => 3;
+            }
+
+            public static class ConstrainedBag<T>
+            {
+                internal static int Size<U>(IEnumerable<T> values, U marker) where U : T => values.Count();
+                internal static int Size(IEnumerable<int> values, object marker) => 1;
+            }
+
+            public static class ConstrainedBag<T, TMarker>
+            {
+                internal static int Size<U>(IEnumerable<T> values, U marker) where U : TMarker => values.Count();
+                internal static int Size(IEnumerable<int> values, object marker) => 1;
+            }
+
+            public class InstanceBag<T, TMarker>
+            {
+                internal int Size<U>(IEnumerable<T> values, U marker) where U : TMarker => values.Count();
+                internal int Size(IEnumerable<int> values, object marker) => 1;
+            }
+
+            public static class InstanceRules
+            {
+                internal static readonly InstanceBag<object, object> ObjectBag = new InstanceBag<object, object>();
+                internal static readonly InstanceBag<object, string> TextBag = new InstanceBag<object, string>();
+            }
+
+            public static class ParamsBag<T>
+            {
+                internal static int Size(params IEnumerable<T>[] values)
+                {
+                    if (values == null)
+                        return 2;
+                    int count = 0;
+                    foreach (IEnumerable<T> value in values)
+                        if (value != null)
+                            count += value.Count();
+                    return count;
+                }
+                internal static int Size(int unused) => 0;
+            }
+
+            public static class Preferring<T>
+            {
+                internal static int Size(IEnumerable<T> values, object marker) => 1;
+                internal static int Size(IEnumerable<object> values, object marker) => 2;
+            }
+            """ + "\n";
+
+        [RavenTheory(RavenTestCategory.Indexes)]
+        [RavenData("((IEnumerable<int>)new Tuple<object>(Enumerable.Distinct(new[] { 1, 1, 2 })).Item1).Sum() == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OpaqueConsumers.Use(Enumerable.Distinct(new[] { 1, 1, 2 }), value => ((IEnumerable<int>)value).Sum()) == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new OpaqueBox(Enumerable.Distinct(new[] { 1, 1, 2 }), value => ((IEnumerable<int>)value).Sum()).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new Tuple<IEnumerable<int>>(Enumerable.Distinct(new[] { 1, 1, 2 })).Item1.Sum() == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("((IEnumerable<object>)new Tuple<object>(Enumerable.Distinct(item.Tags)).Item1).Count() == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("OpaqueConsumers.Use(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 }), value => ((IEnumerable<int>)value).Sum()) == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new EnumerableBox(Enumerable.Distinct(new[] { 1, 1, 2 })).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new OverloadedBox(Enumerable.Distinct(new[] { 1, 1, 2 })).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("{ object values = Enumerable.Distinct(new[] { 1, 1, 2 }); return ((IEnumerable<int>)new Tuple<object>(values).Item1).Sum() == 3; }", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("((IEnumerable<int>)new Tuple<object>(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })).Item1).Sum() == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new OverloadedBox(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new OverloadedBox(Enumerable.Distinct(OpaqueConsumers.Values(item))).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExplicitProbe.Pick<object>(Enumerable.Distinct((dynamic)new[] {1,1,2})) == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("ExplicitProbe.Pick<object>(Enumerable.Distinct(OpaqueConsumers.Values(item))) == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("(new List<object>(Enumerable.Distinct(item.Tags)) { \"x\" }).Count == 2", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new List<object>(Enumerable.Distinct((dynamic)new[] { 1, 1, 2 })).Count == 2", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new OverloadedBox(Enumerable.Distinct(OpaqueConsumers.Values((object)item))).Value == 3", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new TwoSequenceBox(OpaqueConsumers.Missing, Enumerable.Distinct(OpaqueConsumers.Values(item))).Count == 2", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new DecimalBox(Enumerable.Distinct(item.Tags)).Count == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new FloatBox(Enumerable.Distinct(item.Tags)).Count == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new DoubleBox(Enumerable.Distinct(item.Tags)).Count == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new EnumBox(Enumerable.Distinct(item.Tags)).Count == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("new CollapsedBox<object,object>(Enumerable.Distinct(OpaqueConsumers.Values(item))).Marker == 11", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("CollapsedRules<object,object>.Pick(Enumerable.Distinct(OpaqueConsumers.Values(item))) == 11", true, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("(new Holder(Enumerable.Distinct(item.Tags)) { X = Vars.Capture(new { N = 1 }, out var captured) }).X == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        [RavenData("(new Holder(Enumerable.Distinct(item.Tags)) { X = Vars.Capture(new[] { new { N = 1 } }, out var captured) }).X == 1", false, SearchEngineMode = RavenSearchEngineMode.All)]
+        public void OpaqueSequenceConsumersPreserveNativeElementType(Options options, string predicate, bool expectedMapError)
+        {
+            using var store = GetDocumentStore(options);
+            const string indexName = "OpaqueConsumers/NativeSequence";
+            Exception creationError = Xunit.Record.Exception(() => store.Maintenance.Send(new PutIndexesOperation(new IndexDefinition
+            {
+                Name = indexName,
+                Maps = { "from item in docs.OpaqueConsumerItems select new { Found = Enumerable.Count(item.Tags, tag => " + predicate + ") == 1 }" },
+                Fields = { ["Found"] = new IndexFieldOptions { Storage = FieldStorage.Yes } },
+                AdditionalSources = { ["OpaqueConsumers.cs"] = OpaqueConsumerSources }
+            })));
+            Assert.True(creationError == null, creationError?.ToString());
+            using (var session = store.OpenSession())
+            {
+                session.Store(new OpaqueConsumerItem { Tags = new[] { "gate" }, Amount = 1 });
+                session.SaveChanges();
+            }
+
+            IndexStats stats = null;
+            bool mapped = WaitForValue(() =>
+            {
+                stats = store.Maintenance.Send(new GetIndexStatisticsOperation(indexName));
+                return stats.MapAttempts == 1 && stats.MapSuccesses + stats.MapErrors == 1;
+            }, true, timeout: 15_000, interval: 100);
+            Assert.True(mapped, "The document did not finish mapping.");
+            if (expectedMapError)
+            {
+                Assert.Equal(1, stats.MapErrors);
+                Assert.Equal(0, stats.EntriesCount);
+                string error = null;
+                Assert.True(WaitForValue(() =>
+                {
+                    error = store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName }))
+                        .SelectMany(index => index.Errors).FirstOrDefault()?.Error;
+                    return error?.Contains("RuntimeBinderException") == true;
+                }, true, timeout: 15_000, interval: 100), error);
+                return;
+            }
+            string errors = stats.MapErrors == 0 ? "" : string.Join(Environment.NewLine,
+                store.Maintenance.Send(new GetIndexErrorsOperation(new[] { indexName })).SelectMany(index => index.Errors).Select(error => error.Error));
+            Assert.True(stats.MapErrors == 0, $"{predicate}{Environment.NewLine}Map errors: {stats.MapErrors}{Environment.NewLine}{errors}");
+            using (var session = store.OpenSession())
+            {
+                List<ClrContainsResult> rows = session.Advanced.RawQuery<ClrContainsResult>($"from index '{indexName}' select Found")
+                    .WaitForNonStaleResults().ToList();
+                Assert.True(Assert.Single(rows).Found, predicate);
+            }
+        }
+
+        private const string OpaqueConsumerSources = """
+            using System; using System.Collections; using System.Collections.Generic; using System.Linq;
+            public static class OpaqueConsumers
+            {
+                internal static int Use(object value, Func<object,int> consume) => consume(value);
+                internal static IEnumerable<object> Missing => null;
+                internal static int[] Values(object document)
+                {
+                    int amount = (int)((dynamic)document).Amount;
+                    return new[] { amount, amount, amount + 1 };
+                }
+            }
+            public class OpaqueBox { internal OpaqueBox(object value, Func<object,int> consume) { Value = consume(value); } public int Value { get; } }
+            public class EnumerableBox { internal EnumerableBox(IEnumerable value) { Value = ((IEnumerable<int>)value).Sum(); } public int Value { get; } }
+            public class OverloadedBox { internal OverloadedBox(object value) { Value = ((IEnumerable<int>)value).Sum(); } internal OverloadedBox(IEnumerable<object> value) { Value = 0; } public int Value { get; } }
+            public static class ExplicitProbe
+            {
+                internal static int Pick<T>(object value) => ((IEnumerable<int>)value).Sum();
+                internal static int Pick<T>(IEnumerable<T> value) => 0;
+            }
+            public class TwoSequenceBox
+            {
+                internal TwoSequenceBox(IEnumerable<object> optional, IEnumerable<object> values)
+                {
+                    Count = optional == null ? values.Count() : -1;
+                }
+                public int Count { get; }
+            }
+            public class DecimalBox { internal DecimalBox(IEnumerable<object> values, decimal scale = 0.5m) { Count = scale == 0.5m ? values.Count() : -1; } public int Count { get; } }
+            public class FloatBox { internal FloatBox(IEnumerable<object> values, float scale = 0.5f) { Count = scale == 0.5f ? values.Count() : -1; } public int Count { get; } }
+            public class DoubleBox { internal DoubleBox(IEnumerable<object> values, double scale = double.NaN) { Count = double.IsNaN(scale) ? values.Count() : -1; } public int Count { get; } }
+            public enum Mode { Negative = -1 }
+            public class EnumBox { internal EnumBox(IEnumerable<object> values, Mode mode = Mode.Negative) { Count = mode == Mode.Negative ? values.Count() : -1; } public int Count { get; } }
+            public class CollapsedBox<T,U> { internal CollapsedBox(IEnumerable<T> values) { Marker=11; } internal CollapsedBox(IEnumerable<U> values) { Marker=22; } public int Marker { get; } }
+            public static class CollapsedRules<T,U> { internal static int Pick(IEnumerable<T> values) => 11; internal static int Pick(IEnumerable<U> values) => 22; }
+            public class Holder { internal Holder(IEnumerable<object> values) {} public int X { get; set; } }
+            public static class Vars { internal static int Capture<T>(T value, out T copy) { copy = value; return 1; } }
+            """ + "\n";
+
+        public sealed class OpaqueConsumerItem
+        {
+            public string[] Tags { get; set; }
+            public int Amount { get; set; }
+        }
+
         public class PrimitiveArrayItem
         {
             public string Group { get; set; }
@@ -5106,6 +9036,8 @@ public sealed class OriginCollection : DynamicArray, ICollection<object>
             public char[] Letters { get; set; }
 
             public string[] Tags { get; set; }
+
+            public object[] MixedTags { get; set; }
         }
 
         [RavenTheory(RavenTestCategory.Indexes | RavenTestCategory.Querying)]

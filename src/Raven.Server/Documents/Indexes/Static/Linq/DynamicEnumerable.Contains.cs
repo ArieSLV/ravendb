@@ -28,8 +28,8 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
 
         public static bool Contains(object source, object value)
         {
-            if (source is DynamicArray array)
-                return array.Contains(value);
+            if (source is DynamicArray array and not ICollection<object>)
+                return array.ContainsFromEnumerable(value);
 
             if (source is not IEnumerable enumerable || source is string or LazyStringValue)
                 // ReSharper disable once CanReplaceCastWithTypeArgument
@@ -69,10 +69,10 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             if (typeof(TSource) == typeof(object))
             {
                 if (source is DynamicArray array and not ICollection<object> &&
-                    (comparer == null || ReferenceEquals(comparer, EqualityComparer<TSource>.Default)))
+                    UsesDefaultObjectEquality(comparer))
                     return array.ContainsFromEnumerable(value);
 
-                if (comparer == null && NeedsTextOrNullComparison(value))
+                if (UsesDefaultObjectEquality(comparer) && NeedsTextOrNullComparison(value))
                     return ContainsBlittableTextOrNull((IEnumerable<object>)source, value, useCollectionFastPath: false);
             }
 
@@ -82,13 +82,13 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
         public static bool Contains(object source, object value, IEqualityComparer comparer)
         {
             if (source is DynamicArray array)
-                return array.Contains(value, comparer);
+                return array.ContainsFromEnumerable(value, comparer);
 
             if (source is not IEnumerable enumerable || source is string or LazyStringValue)
                 // ReSharper disable once CanReplaceCastWithTypeArgument
                 return Enumerable.Contains((dynamic)source, (dynamic)value, (dynamic)comparer);
 
-            if (comparer == null)
+            if (UsesDefaultObjectEquality(comparer))
             {
                 if (NeedsTextOrNullComparison(value))
                     return ContainsBlittableTextOrNull(enumerable.Cast<object>(), value, useCollectionFastPath: false);
@@ -97,6 +97,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             }
 
             var isCompareCharacters = comparer is IEqualityComparer<char>;
+            // DynamicArray owns the Raven text contract; other sequences expose their CLR values.
             foreach (object item in enumerable)
             {
                 if (comparer.Equals(DynamicArray.ConvertComparerValue(item, isCompareCharacters), DynamicArray.ConvertComparerValue(value, isCompareCharacters)))
@@ -106,10 +107,15 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             return false;
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private static bool UsesDefaultObjectEquality(object comparer) =>
+            comparer == null || ReferenceEquals(comparer, EqualityComparer<object>.Default);
+
         private static bool NeedsTextOrNullComparison(object value)
         {
             return value is null
                 or char
+                or string
                 or DynamicNullObject
                 or LazyStringValue
                 or LazyCompressedStringValue;
@@ -123,7 +129,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
                    source.GetType() == typeof(List<object>);
         }
 
-        private static bool ContainsBlittableTextOrNull(IEnumerable<object> source, object value, bool useCollectionFastPath)
+        internal static bool ContainsBlittableTextOrNull(IEnumerable<object> source, object value, bool useCollectionFastPath)
         {
             ArgumentNullException.ThrowIfNull(source);
 
@@ -152,10 +158,9 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
                 }
             }
 
-            string character = null;
             foreach (object item in source)
             {
-                if (EqualsBlittableValue(item, value, ref character))
+                if (DynamicArray.EqualsBlittableValue(item, value))
                     return true;
             }
 
@@ -164,7 +169,6 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
 
         private static bool ContainsBlittableTextOrNull(ReadOnlySpan<object> source, object value)
         {
-            string character = null;
             if (value is char c)
             {
                 foreach (object item in source)
@@ -176,9 +180,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
                     }
                     else
                     {
-                        if (EqualityComparer<object>.Default.Equals(item, value))
-                            return true;
-                        if (item is LazyStringValue or LazyCompressedStringValue && item.Equals(character ??= c.ToString()))
+                        if (DynamicArray.EqualsBlittableValue(item, value))
                             return true;
                     }
                 }
@@ -188,7 +190,7 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
 
             foreach (object item in source)
             {
-                if (EqualsBlittableValue(item, value, ref character))
+                if (DynamicArray.EqualsBlittableValue(item, value))
                     return true;
             }
 
@@ -223,15 +225,5 @@ namespace Raven.Server.Documents.Indexes.Static.Linq
             return false;
         }
 
-        private static bool EqualsBlittableValue(object item, object value, ref string character)
-        {
-            if (EqualityComparer<object>.Default.Equals(item, value))
-                return true;
-
-            if (value is char c && item is LazyStringValue or LazyCompressedStringValue)
-                return item.Equals(character ??= c.ToString());
-
-            return DynamicArray.EqualsBlittableTextOrNull(item, value);
-        }
     }
 }

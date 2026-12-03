@@ -10,32 +10,26 @@ namespace Raven.Server.Documents.Indexes.Static.Roslyn.Rewriters.ReduceIndex
         private readonly GroupByFieldsRetriever _getGroupByFields;
         private readonly SelectManyRewriter _selectManyRewriter;
         private readonly string _dynamicEnumerable;
-        private readonly bool _usesLinqEnumerable;
-        private readonly bool _usesLinqStringOrdering;
 
-        public ReduceFunctionProcessor(ResultsVariableNameRewriter setResultsVariable, GroupByFieldsRetriever getGroupByFields, SelectManyRewriter selectManyRewriter, string dynamicEnumerable,
-            bool usesLinqEnumerable, bool usesLinqStringOrdering)
+        public ReduceFunctionProcessor(ResultsVariableNameRewriter setResultsVariable, GroupByFieldsRetriever getGroupByFields, SelectManyRewriter selectManyRewriter, string dynamicEnumerable)
         {
             _setResultsVariable = setResultsVariable;
             _getGroupByFields = getGroupByFields;
             _selectManyRewriter = selectManyRewriter;
             _dynamicEnumerable = dynamicEnumerable;
-            _usesLinqEnumerable = usesLinqEnumerable;
-            _usesLinqStringOrdering = usesLinqStringOrdering;
         }
 
         public CompiledIndexField[] GroupByFields => _getGroupByFields.GroupByFields;
 
         public override SyntaxNode Visit(SyntaxNode node)
         {
-            var rangeSourceParameters = new HashSet<string>();
             foreach (var rewriter in new CSharpSyntaxRewriter[]
             {
                 _setResultsVariable,
                 _getGroupByFields,
                 WhereRewriter.Instance,
-                new DynamicInvocationExpressionsRewriter(rangeSourceParameters, _dynamicEnumerable, _usesLinqEnumerable),
-                new DynamicLambdaExpressionsRewriter(rangeSourceParameters, _dynamicEnumerable, _usesLinqEnumerable, _usesLinqStringOrdering),
+                new DynamicInvocationExpressionsRewriter(_dynamicEnumerable),
+                new DynamicLambdaExpressionsRewriter(_dynamicEnumerable),
                 _selectManyRewriter,
                 SelectManyRewriter.SelectMethodOnProperties,
                 SpatialFieldRewriter.Instance,

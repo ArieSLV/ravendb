@@ -195,9 +195,8 @@ namespace Raven.Server.Documents.Indexes.Static
             
             var cSharpSafeName = GetCSharpSafeName(definition.Name);
             var helperAlias = GetHelperAlias(definition);
+            var @class = CreateClass(cSharpSafeName, definition, indexVersion, GeneratedSourceSelector.QualifyDynamicEnumerable(helperAlias));
             var res = GetUsingDirectiveAndSyntaxTreesAndReferences(definition, cSharpSafeName);
-
-            var @class = CreateClass(cSharpSafeName, definition, indexVersion, GeneratedSourceSelector.QualifyDynamicEnumerable(helperAlias), res.UsesLinqEnumerable, res.UsesLinqStringOrdering);
 
             var compilationResult = CompileInternal(definition.Name, cSharpSafeName, @class, definition, helperAlias, res);
             var type = compilationResult.Type;
@@ -209,20 +208,36 @@ namespace Raven.Server.Documents.Indexes.Static
         }
 
         private static CompilationResult CompileInternal(string originalName, string cSharpSafeName, MemberDeclarationSyntax @class, IndexDefinition definition, string helperAlias,
-            (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References, bool UsesLinqEnumerable, bool UsesLinqStringOrdering) res)
+            (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References) res)
         {
+            IndexCompilationException CompilationError(string code, IEnumerable<Diagnostic> diagnostics, Exception inner = null)
+            {
+                var message = new StringBuilder();
+                message.AppendLine($"Failed to compile index {originalName}");
+                message.AppendLine();
+                message.AppendLine(code);
+                message.AppendLine();
+                bool hasDiagnostics = false;
+                foreach (var diagnostic in diagnostics)
+                {
+                    hasDiagnostics = true;
+                    message.AppendLine(diagnostic.ToString());
+                }
+                if (hasDiagnostics == false && inner != null)
+                    message.AppendLine(inner.Message);
+                return new IndexCompilationException(message.ToString(), inner);
+            }
+
             var name = cSharpSafeName + "." + Guid.NewGuid() + IndexExtension;
 
             var @namespace = RoslynHelper.CreateNamespace(IndexNamespace)
                 .WithMembers(SyntaxFactory.SingletonList(@class));
 
-            // The index code uses the reference without an alias; the aliased reference serves the generated helper calls only.
-            var externs = new SyntaxList<ExternAliasDirectiveSyntax>();
-            if (@class.DescendantNodes().OfType<AliasQualifiedNameSyntax>().Any(x => x.Alias.Identifier.ValueText == helperAlias))
-            {
-                externs = externs.Add(SyntaxFactory.ExternAliasDirective(helperAlias));
-                res.References = res.References.Append(ServerReference.WithAliases(new[] { helperAlias })).ToArray();
-            }
+            // Index code keeps global references; generated helper and framework names use the compiler-owned alias.
+            var externs = SyntaxFactory.SingletonList(SyntaxFactory.ExternAliasDirective(helperAlias));
+            res.References = res.References.Append(ServerReference.WithAliases(new[] { helperAlias }))
+                .Append(CreateMetadataReferenceFromAssembly(typeof(IEnumerable<>).Assembly).WithAliases(new[] { helperAlias }))
+                .Append(CreateMetadataReferenceFromAssembly(typeof(Enumerable).Assembly).WithAliases(new[] { helperAlias })).ToArray();
 
             var compilationUnit = SyntaxFactory.CompilationUnit()
                 .WithExterns(externs)
@@ -235,8 +250,22 @@ namespace Raven.Server.Documents.Indexes.Static
             {
                 formattedCompilationUnit = Formatter.Format(compilationUnit, workspace);
 
-                if (GeneratedSourceSelector.TrySelect(formattedCompilationUnit, res.SyntaxTrees, res.References, GeneratedSourceSelector.QualifyDynamicEnumerable(helperAlias), out var selected))
-                    formattedCompilationUnit = Formatter.Format(selected, workspace);
+                // Only verified call bindings may be emitted; failures retain the index compilation error contract.
+                try
+                {
+                    if (GeneratedSourceSelector.TrySelect(formattedCompilationUnit, res.SyntaxTrees, res.References, GeneratedSourceSelector.QualifyDynamicEnumerable(helperAlias), out var selected))
+                        formattedCompilationUnit = Formatter.Format(selected, workspace);
+                }
+                catch (Exception e) when (e is not IndexCompilationException)
+                {
+                    string source = formattedCompilationUnit.ToFullString();
+                    var diagnostics = CSharpCompilation.Create(name,
+                        syntaxTrees: res.SyntaxTrees.Append(SyntaxFactory.ParseSyntaxTree(source)),
+                        references: res.References,
+                        options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary))
+                        .GetDiagnostics().Where(diagnostic => diagnostic.IsWarningAsError || diagnostic.Severity == DiagnosticSeverity.Error);
+                    throw CompilationError(source, diagnostics, e);
+                }
             }
 
             string sourceFile = null;
@@ -273,16 +302,7 @@ namespace Raven.Server.Documents.Indexes.Static
                 IEnumerable<Diagnostic> failures = result.Diagnostics
                     .Where(diagnostic => diagnostic.IsWarningAsError || diagnostic.Severity == DiagnosticSeverity.Error);
 
-                var sb = new StringBuilder();
-                sb.AppendLine($"Failed to compile index {originalName}");
-                sb.AppendLine();
-                sb.AppendLine(code);
-                sb.AppendLine();
-
-                foreach (var diagnostic in failures)
-                    sb.AppendLine(diagnostic.ToString());
-
-                throw new IndexCompilationException(sb.ToString());
+                throw CompilationError(code, failures);
             }
 
             asm.Position = 0;
@@ -306,14 +326,14 @@ namespace Raven.Server.Documents.Indexes.Static
             };
         }
 
-        private static (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References, bool UsesLinqEnumerable, bool UsesLinqStringOrdering) GetUsingDirectiveAndSyntaxTreesAndReferences(IndexDefinition definition, string cSharpSafeName)
+        private static (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References) GetUsingDirectiveAndSyntaxTreesAndReferences(IndexDefinition definition, string cSharpSafeName)
         {
             if (definition.AdditionalSources == null && definition.AdditionalAssemblies == null)
             {
-                return (Usings, new List<SyntaxTree>(), References, UsesLinqEnumerable: true, UsesLinqStringOrdering: true);
+                return (Usings, new List<SyntaxTree>(), References);
             }
 
-            (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References, bool UsesLinqEnumerable, bool UsesLinqStringOrdering) result;
+            (UsingDirectiveSyntax[] UsingDirectiveSyntaxes, List<SyntaxTree> SyntaxTrees, MetadataReference[] References) result;
             var syntaxTrees = new Dictionary<string, SyntaxTree>();
             var usings = new HashSet<string>();
 
@@ -369,8 +389,6 @@ namespace Raven.Server.Documents.Indexes.Static
                     .WithOptimizationLevel(EnableDebugging ? OptimizationLevel.Debug : OptimizationLevel.Release)
             );
 
-            (result.UsesLinqEnumerable, result.UsesLinqStringOrdering) = GetLinqBindings(tempCompilation, result.UsingDirectiveSyntaxes, OrdersOnlyByLambdas(definition));
-
             var rewriter = new MethodDynamicParametersRewriter();
             var recursionGuard = new RecursionGuardRewriter();
             result.SyntaxTrees = new List<SyntaxTree>();
@@ -410,54 +428,6 @@ namespace Raven.Server.Documents.Indexes.Static
         private static string AddUsingIndexStatic(string ext)
         {
             return $"using {IndexesStaticNamespace};{Environment.NewLine}{ext}";
-        }
-
-        private static readonly AssemblyIdentity LinqAssembly = AssemblyIdentity.FromAssemblyDefinition(typeof(Enumerable).Assembly);
-
-        // A positional lambda first argument stays a lambda or a delegate after rewriting; only such calls are checked against competing methods.
-        private static bool OrdersOnlyByLambdas(IndexDefinition definition) =>
-            definition.Maps.Append(definition.Reduce).Where(function => function != null)
-                .SelectMany(function => SyntaxFactory.ParseExpression(function).DescendantNodes().OfType<InvocationExpressionSyntax>())
-                .All(call => call.Expression is not MemberAccessExpressionSyntax
-                             {
-                                 Expression: not IdentifierNameSyntax { Identifier.ValueText: "Enumerable" },
-                                 Name.Identifier.ValueText: "OrderBy" or "OrderByDescending" or "ThenBy" or "ThenByDescending"
-                             } ||
-                             call.ArgumentList.Arguments is [{ NameColon: null, Expression: LambdaExpressionSyntax }, ..]);
-
-        private static (bool Enumerable, bool StringOrdering) GetLinqBindings(CSharpCompilation compilation, UsingDirectiveSyntax[] usings, bool ordersOnlyByLambdas)
-        {
-            var probe = SyntaxFactory.CompilationUnit()
-                .WithUsings(RoslynHelper.CreateUsings(usings))
-                .WithMembers(SyntaxFactory.SingletonList<MemberDeclarationSyntax>(RoslynHelper.CreateNamespace(IndexNamespace)))
-                .NormalizeWhitespace();
-
-            var tree = SyntaxFactory.ParseSyntaxTree(probe.ToFullString());
-            var semanticModel = compilation.AddSyntaxTrees(tree).GetSemanticModel(tree);
-            var @namespace = tree.GetRoot().DescendantNodes().OfType<NamespaceDeclarationSyntax>().First();
-            var symbolInfo = semanticModel.GetSpeculativeSymbolInfo(@namespace.OpenBraceToken.Span.End, SyntaxFactory.IdentifierName("Enumerable"), SpeculativeBindingOption.BindAsTypeOrNamespace);
-
-            bool usesEnumerable = symbolInfo.Symbol is INamedTypeSymbol type &&
-                                  type.ContainingAssembly != null &&
-                                  type.ContainingAssembly.Identity.Equals(LinqAssembly) &&
-                                  type.ToDisplayString() == typeof(Enumerable).FullName;
-            var defaultAssemblies = References.Select(reference => compilation.GetAssemblyOrModuleSymbol(reference)).ToHashSet(SymbolEqualityComparer.Default);
-            var stringType = compilation.GetSpecialType(SpecialType.System_String);
-            var stringArray = compilation.CreateArrayTypeSymbol(stringType);
-            var orderedString = compilation.SourceModule.ReferencedAssemblySymbols.First(assembly => assembly.Identity.Equals(LinqAssembly))
-                .GetTypeByMetadataName("System.Linq.IOrderedEnumerable`1")!.Construct(stringType);
-
-            // A delegate converts to no predefined numeric, bool, char or string type, so a method taking one first cannot bind these calls.
-            bool UsesDefaultOrdering(ITypeSymbol receiver, params string[] names) => names.All(name =>
-                semanticModel.LookupSymbols(@namespace.OpenBraceToken.Span.End, receiver, name, includeReducedExtensionMethods: true)
-                    .OfType<IMethodSymbol>().All(method => method.ReducedFrom == null || defaultAssemblies.Contains(method.ContainingAssembly) ||
-                        ordersOnlyByLambdas && method.Parameters is [] or [{ Type.SpecialType: SpecialType.System_Boolean or SpecialType.System_Char or
-                            SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16 or SpecialType.System_Int32 or
-                            SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64 or SpecialType.System_Single or SpecialType.System_Double or
-                            SpecialType.System_Decimal or SpecialType.System_String }, ..]));
-
-            return (usesEnumerable, UsesDefaultOrdering(stringArray, "OrderBy", "OrderByDescending") &&
-                                    UsesDefaultOrdering(orderedString, "ThenBy", "ThenByDescending"));
         }
 
         private static MetadataReference[] GetReferences(IndexDefinition definition)
@@ -622,7 +592,7 @@ namespace Raven.Server.Documents.Indexes.Static
             }
         }
         
-        private static MemberDeclarationSyntax CreateClass(string name, IndexDefinition definition, long indexVersion, string dynamicEnumerable, bool usesLinqEnumerable, bool usesLinqStringOrdering)
+        private static MemberDeclarationSyntax CreateClass(string name, IndexDefinition definition, long indexVersion, string dynamicEnumerable)
         {
             var statements = new List<StatementSyntax>();
             var maps = definition.Maps.ToList();
@@ -635,7 +605,7 @@ namespace Raven.Server.Documents.Indexes.Static
             for (var i = 0; i < maps.Count; i++)
             {
                 var map = maps[i];
-                statements.AddRange(HandleMap(definition.SourceType, map, fieldNamesValidator, methodDetector, stackDepthRetriever, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering, ref members));
+                statements.AddRange(HandleMap(definition.SourceType, map, fieldNamesValidator, methodDetector, stackDepthRetriever, dynamicEnumerable, ref members));
                 
                 maxDepthInRecursiveLinqQuery = Math.Max(maxDepthInRecursiveLinqQuery, stackDepthRetriever.LetAndSelectDepth);
                 stackDepthRetriever.Clear();
@@ -643,7 +613,7 @@ namespace Raven.Server.Documents.Indexes.Static
 
             if (string.IsNullOrWhiteSpace(definition.Reduce) == false)
             {
-                statements.Add(HandleReduce(definition.Reduce, fieldNamesValidator, methodDetector, stackDepthRetriever, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering, out CompiledIndexField[] groupByFields));
+                statements.Add(HandleReduce(definition.Reduce, fieldNamesValidator, methodDetector, stackDepthRetriever, dynamicEnumerable, out CompiledIndexField[] groupByFields));
 
                 var groupByFieldsArray = GetArrayCreationExpression<CompiledIndexField>(
                     groupByFields,
@@ -726,14 +696,8 @@ namespace Raven.Server.Documents.Indexes.Static
             return fields;
         }
 
-        // A local declaration can hide the Enumerable type; keep released rewriting for that map or reduce.
-        private static bool DeclaresEnumerable(SyntaxNode function) => function.DescendantTokens().Any(token =>
-            token.IsKind(SyntaxKind.IdentifierToken) && token.ValueText == "Enumerable" &&
-            token.Parent is FromClauseSyntax or LetClauseSyntax or JoinClauseSyntax or JoinIntoClauseSyntax or QueryContinuationSyntax
-                or ParameterSyntax or VariableDeclaratorSyntax or SingleVariableDesignationSyntax or ForEachStatementSyntax);
-
         private static List<StatementSyntax> HandleMap(IndexSourceType type, string map, FieldNamesValidator fieldNamesValidator, MethodDetectorRewriter methodsDetector, StackDepthRetriever stackDepthRetriever,
-            string dynamicEnumerable, bool usesLinqEnumerable, bool usesLinqStringOrdering, ref SyntaxList<MemberDeclarationSyntax> members)
+            string dynamicEnumerable, ref SyntaxList<MemberDeclarationSyntax> members)
         {
             try
             {
@@ -747,7 +711,6 @@ namespace Raven.Server.Documents.Indexes.Static
 
                 var expression = parsedExpression.NormalizeWhitespace();
 
-                usesLinqEnumerable &= DeclaresEnumerable(expression) == false;
 
                 fieldNamesValidator.Validate(map, expression);
                 methodsDetector.Visit(expression);
@@ -762,13 +725,13 @@ namespace Raven.Server.Documents.Indexes.Static
                     switch (type)
                     {
                         case IndexSourceType.Documents:
-                            return HandleSyntaxInMap(fieldNamesValidator, new MapFunctionProcessor(CollectionNameRetriever.QuerySyntax, SelectManyRewriter.QuerySyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), queryExpression, ref members);
+                            return HandleSyntaxInMap(fieldNamesValidator, new MapFunctionProcessor(CollectionNameRetriever.QuerySyntax, SelectManyRewriter.ForQuery(dynamicEnumerable), dynamicEnumerable), queryExpression, ref members);
 
                         case IndexSourceType.TimeSeries:
-                            return HandleSyntaxInTimeSeriesMap(fieldNamesValidator, new MapFunctionProcessor(TimeSeriesCollectionNameRetriever.QuerySyntax, SelectManyRewriter.QuerySyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), queryExpression, ref members);
+                            return HandleSyntaxInTimeSeriesMap(fieldNamesValidator, new MapFunctionProcessor(TimeSeriesCollectionNameRetriever.QuerySyntax, SelectManyRewriter.ForQuery(dynamicEnumerable), dynamicEnumerable), queryExpression, ref members);
 
                         case IndexSourceType.Counters:
-                            return HandleSyntaxInCountersMap(fieldNamesValidator, new MapFunctionProcessor(CountersCollectionNameRetriever.QuerySyntax, SelectManyRewriter.QuerySyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), queryExpression, ref members);
+                            return HandleSyntaxInCountersMap(fieldNamesValidator, new MapFunctionProcessor(CountersCollectionNameRetriever.QuerySyntax, SelectManyRewriter.ForQuery(dynamicEnumerable), dynamicEnumerable), queryExpression, ref members);
 
                         default:
                             throw new NotSupportedException($"Not supported source type '{type}'.");
@@ -781,13 +744,13 @@ namespace Raven.Server.Documents.Indexes.Static
                     switch (type)
                     {
                         case IndexSourceType.Documents:
-                            return HandleSyntaxInMap(fieldNamesValidator, new MapFunctionProcessor(CollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), invocationExpression, ref members);
+                            return HandleSyntaxInMap(fieldNamesValidator, new MapFunctionProcessor(CollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable), invocationExpression, ref members);
 
                         case IndexSourceType.TimeSeries:
-                            return HandleSyntaxInTimeSeriesMap(fieldNamesValidator, new MapFunctionProcessor(TimeSeriesCollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), invocationExpression, ref members);
+                            return HandleSyntaxInTimeSeriesMap(fieldNamesValidator, new MapFunctionProcessor(TimeSeriesCollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable), invocationExpression, ref members);
 
                         case IndexSourceType.Counters:
-                            return HandleSyntaxInCountersMap(fieldNamesValidator, new MapFunctionProcessor(CountersCollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable, usesLinqEnumerable, usesLinqStringOrdering), invocationExpression, ref members);
+                            return HandleSyntaxInCountersMap(fieldNamesValidator, new MapFunctionProcessor(CountersCollectionNameRetriever.MethodSyntax, SelectManyRewriter.MethodSyntax, dynamicEnumerable), invocationExpression, ref members);
 
                         default:
                             throw new NotSupportedException($"Not supported source type '{type}'.");
@@ -892,7 +855,7 @@ namespace Raven.Server.Documents.Indexes.Static
                 "Split the expression into shorter parts.");
         }
 
-        private static StatementSyntax HandleReduce(string reduce, FieldNamesValidator fieldNamesValidator, MethodDetectorRewriter methodsDetector, StackDepthRetriever stackDepthRetriever, string dynamicEnumerable, bool usesLinqEnumerable, bool usesLinqStringOrdering, out CompiledIndexField[] groupByFields)
+        private static StatementSyntax HandleReduce(string reduce, FieldNamesValidator fieldNamesValidator, MethodDetectorRewriter methodsDetector, StackDepthRetriever stackDepthRetriever, string dynamicEnumerable, out CompiledIndexField[] groupByFields)
         {
             try
             {
@@ -904,7 +867,6 @@ namespace Raven.Server.Documents.Indexes.Static
                 ThrowIfSyntaxTreeIsTooDeep(parsedExpression, "reduce");
 
                 var expression = parsedExpression.NormalizeWhitespace();
-                usesLinqEnumerable &= DeclaresEnumerable(expression) == false;
                 fieldNamesValidator?.Validate(reduce, expression);
                 methodsDetector.Visit(expression);
                 
@@ -920,10 +882,8 @@ namespace Raven.Server.Documents.Indexes.Static
                             new ReduceFunctionProcessor(
                                 ResultsVariableNameRewriter.QuerySyntax,
                                 GroupByFieldsRetriever.QuerySyntax,
-                                SelectManyRewriter.QuerySyntax,
-                                dynamicEnumerable,
-                                usesLinqEnumerable,
-                                usesLinqStringOrdering),
+                                SelectManyRewriter.ForQuery(dynamicEnumerable),
+                                dynamicEnumerable),
                             MethodsInGroupByValidator.QuerySyntaxValidator,
                             queryExpression, out groupByFields);
                         break;
@@ -934,9 +894,7 @@ namespace Raven.Server.Documents.Indexes.Static
                                 ResultsVariableNameRewriter.MethodSyntax,
                                 GroupByFieldsRetriever.MethodSyntax,
                                 SelectManyRewriter.MethodSyntax,
-                                dynamicEnumerable,
-                                usesLinqEnumerable,
-                                usesLinqStringOrdering),
+                                dynamicEnumerable),
                             MethodsInGroupByValidator.MethodSyntaxValidator,
                             invocationExpression, out groupByFields);
                         break;
