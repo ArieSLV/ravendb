@@ -396,6 +396,11 @@ namespace Raven.Server.ServerWide
                         leader?.SetStateOf(index, result);
                         break;
 
+                    case nameof(SetAtomicGuardsCommand):
+                    case nameof(RaiseClusterTransactionCountCommand):
+                        ExecuteAtomicGuardsCommand(context, type, cmd, index);
+                        break;
+
                     case nameof(IncrementClusterIdentityCommand):
                         if (ValidatePropertyExistence(cmd, nameof(IncrementClusterIdentityCommand), nameof(IncrementClusterIdentityCommand.Prefix), out errorMessage) == false)
                             throw new RachisApplyException(errorMessage);
@@ -3232,6 +3237,30 @@ namespace Raven.Server.ServerWide
             finally
             {
                 LogCommand(type, index, exception, compareExchange);
+            }
+        }
+
+        private void ExecuteAtomicGuardsCommand(ClusterOperationContext context, string type, BlittableJsonReaderObject cmd, long index)
+        {
+            Exception exception = null;
+            AtomicGuardsCommand command = null;
+            try
+            {
+                command = (AtomicGuardsCommand)JsonDeserializationCluster.Commands[type](cmd);
+                command.Execute(context);
+
+                // Wakes the database up, as a transaction does. A request that already knows a transaction which this node refused waits
+                // until the database notices its Raft index: with the next transaction, or only after 5 minutes
+                NotifyDatabaseAboutChanged(context, command.Database, index, type, DatabasesLandlord.ClusterDatabaseChangeType.PendingClusterTransactions, null);
+            }
+            catch (Exception e)
+            {
+                exception = e;
+                throw;
+            }
+            finally
+            {
+                LogCommand(type, index, exception, command);
             }
         }
 

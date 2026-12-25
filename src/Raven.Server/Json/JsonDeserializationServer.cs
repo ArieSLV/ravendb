@@ -60,6 +60,7 @@ using Raven.Server.NotificationCenter.BackgroundWork;
 using Raven.Server.NotificationCenter.Notifications.Server;
 using Raven.Server.ServerWide;
 using Raven.Server.ServerWide.BackgroundTasks;
+using Raven.Server.ServerWide.AtomicGuards;
 using Raven.Server.ServerWide.Commands;
 using Raven.Server.ServerWide.Maintenance;
 using Raven.Server.Smuggler.Documents;
@@ -86,6 +87,14 @@ namespace Raven.Server.Json
         public static readonly Func<BlittableJsonReaderObject, StartTransactionsRecordingOperation.Parameters> StartTransactionsRecordingOperationParameters = GenerateJsonDeserializationRoutine<StartTransactionsRecordingOperation.Parameters>();
 
         public static readonly Func<BlittableJsonReaderObject, ServerWideDebugInfoPackageHandler.NodeDebugInfoRequestHeader> NodeDebugInfoRequestHeader = GenerateJsonDeserializationRoutine<ServerWideDebugInfoPackageHandler.NodeDebugInfoRequestHeader>();
+
+        public static readonly Func<BlittableJsonReaderObject, AtomicGuardsAnswer> AtomicGuardsAnswer = GenerateJsonDeserializationRoutine<AtomicGuardsAnswer>();
+
+        public static readonly Func<BlittableJsonReaderObject, AtomicGuardsPageHash> AtomicGuardsPageHash = GenerateJsonDeserializationRoutine<AtomicGuardsPageHash>();
+
+        public static readonly Func<BlittableJsonReaderObject, AtomicGuardKeys> AtomicGuardKeys = GenerateJsonDeserializationRoutine<AtomicGuardKeys>();
+
+        public static readonly Func<BlittableJsonReaderObject, ClusterTransactionCount> ClusterTransactionCount = GenerateJsonDeserializationRoutine<ClusterTransactionCount>();
 
         public static readonly Func<BlittableJsonReaderObject, DatabaseStatusReport> DatabaseStatusReport = GenerateJsonDeserializationRoutine<DatabaseStatusReport>();
 

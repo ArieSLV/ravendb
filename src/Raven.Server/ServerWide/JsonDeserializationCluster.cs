@@ -166,6 +166,8 @@ namespace Raven.Server.ServerWide
             [nameof(AddOrUpdateCompareExchangeBatchCommand)] = GenerateJsonDeserializationRoutine<AddOrUpdateCompareExchangeBatchCommand>(),
             [nameof(CleanCompareExchangeTombstonesCommand)] = GenerateJsonDeserializationRoutine<CleanCompareExchangeTombstonesCommand>(),
             [nameof(DeleteExpiredCompareExchangeCommand)] = GenerateJsonDeserializationRoutine<DeleteExpiredCompareExchangeCommand>(),
+            [nameof(SetAtomicGuardsCommand)] = GenerateJsonDeserializationRoutine<SetAtomicGuardsCommand>(),
+            [nameof(RaiseClusterTransactionCountCommand)] = GenerateJsonDeserializationRoutine<RaiseClusterTransactionCountCommand>(),
             [nameof(PutSubscriptionBatchCommand)] = GenerateJsonDeserializationRoutine<PutSubscriptionBatchCommand>(),
             [nameof(PutShardedSubscriptionBatchCommand)] = GenerateJsonDeserializationRoutine<PutShardedSubscriptionBatchCommand>(),
             [nameof(CleanUpClusterStateCommand)] = GenerateJsonDeserializationRoutine<CleanUpClusterStateCommand>(),

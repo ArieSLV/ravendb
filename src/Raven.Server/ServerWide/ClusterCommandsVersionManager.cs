@@ -188,7 +188,11 @@ namespace Raven.Server.ServerWide
             [nameof(AddPrefixedShardingSettingCommand)] = 62_000,
             [nameof(DeletePrefixedShardingSettingCommand)] = 62_000,
             [nameof(UpdatePrefixedShardingSettingCommand)] = 62_000,
-            [nameof(RevisionsBinConfigurationCommand)] = 62_001
+            [nameof(RevisionsBinConfigurationCommand)] = 62_001,
+
+            // not in the standard build, so the leader refuses them until every node runs this one
+            [nameof(SetAtomicGuardsCommand)] = 62_100,
+            [nameof(RaiseClusterTransactionCountCommand)] = 62_100
 
         };
 
